@@ -36,7 +36,7 @@ public class MixinGameRenderer {
     @Shadow @Final private Minecraft minecraft;
 
     @Shadow @Final
-    private final GameRenderState gameRenderState = new GameRenderState();
+    private GameRenderState gameRenderState;
 
     /**
      * Real-time frame update: fires once per rendered frame, regardless of the

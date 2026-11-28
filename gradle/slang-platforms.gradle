@@ -1,8 +1,21 @@
-// Shared Slang native platform mapping for buildSrc and its tests.
+// Shared native platform mapping for buildSrc, the root build and their tests.
+//
+// Slang (build-time shader compiler) and JavaCPP/FFmpeg (runtime video
+// decoding) do not publish the same platform matrix. Keep the two lists
+// separate so a host can still build when only one of them lacks natives.
 def supportedClassifiers = [
         'windows-x86_64', 'windows-aarch64',
         'linux-x86_64', 'linux-aarch64',
         'macos-x86_64', 'macos-aarch64'
+].asImmutable()
+
+// JavaCPP classifier names used by the org.bytedeco artifacts. FFmpeg 8.x has
+// no windows-arm64 build on Maven Central, so Windows on ARM is intentionally
+// absent: the client still starts there, but video backgrounds are disabled.
+def videoSupportedClassifiers = [
+        'windows-x86_64',
+        'linux-x86_64', 'linux-arm64',
+        'macosx-x86_64', 'macosx-arm64'
 ].asImmutable()
 
 def normalizeOs = { String value ->
@@ -41,5 +54,27 @@ def classifierFor = { String osName, String archName, Object override ->
     return "${normalizeOs(osName)}-${normalizeArch(archName)}".toString()
 }
 
+/**
+ * Maps an OS/architecture pair to a JavaCPP classifier, or {@code null} when
+ * FFmpeg publishes no natives for that platform (currently windows-aarch64).
+ * Explicit overrides are validated instead of silently falling back, so a
+ * typo cannot produce a JAR without the requested natives.
+ */
+def videoClassifierFor = { String osName, String archName, Object override ->
+    String requested = override == null ? '' : override.toString().trim().toLowerCase(Locale.ROOT)
+    if (!requested.isEmpty()) {
+        if (!videoSupportedClassifiers.contains(requested)) {
+            throw new GradleException("Unsupported -PvideoNativeClassifier='${override}'. Supported classifiers: ${videoSupportedClassifiers.join(', ')}")
+        }
+        return requested
+    }
+    String os = normalizeOs(osName)
+    String arch = normalizeArch(archName)
+    String classifier = "${os == 'macos' ? 'macosx' : os}-${arch == 'aarch64' ? 'arm64' : arch}".toString()
+    return videoSupportedClassifiers.contains(classifier) ? classifier : null
+}
+
 ext.slangSupportedNativeClassifiers = supportedClassifiers
 ext.slangNativeClassifierFor = classifierFor
+ext.videoSupportedNativeClassifiers = videoSupportedClassifiers
+ext.videoNativeClassifierFor = videoClassifierFor

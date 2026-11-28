@@ -3,6 +3,7 @@ package geminiclient.gemini.modules.impl.visual.clickgui;
 import com.mojang.blaze3d.platform.InputConstants;
 import geminiclient.gemini.base.I18n;
 import geminiclient.gemini.modules.Module;
+import geminiclient.gemini.utils.TextInputHelper;
 import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
 
@@ -38,7 +39,23 @@ public class SearchFilterModel {
     }
 
     public void setFocused(boolean focused) {
+        if (this.focused == focused) {
+            // Re-arm on an already focused field: Gui#setScreen stops SDL text
+            // input on every screen change, and init()/clicks must start it again.
+            if (focused) requestTextInput();
+            return;
+        }
         this.focused = focused;
+        if (focused) {
+            TextInputHelper.start(this);
+        } else {
+            TextInputHelper.stop(this);
+        }
+    }
+
+    /** Starts SDL text input without changing focus (used by screen init). */
+    public void requestTextInput() {
+        if (focused) TextInputHelper.start(this);
     }
 
     /**

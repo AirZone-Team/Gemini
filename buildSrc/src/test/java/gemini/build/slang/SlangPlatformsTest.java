@@ -10,11 +10,13 @@ import org.junit.jupiter.api.Test;
 import java.io.File;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SlangPlatformsTest {
     private static Closure<?> classifierFor;
+    private static Closure<?> videoClassifierFor;
 
     @BeforeAll
     static void loadSharedMappingScript() {
@@ -24,6 +26,8 @@ class SlangPlatformsTest {
         project.apply(java.util.Map.of("from", script));
         classifierFor = (Closure<?>) project.getExtensions().getExtraProperties()
                 .get("slangNativeClassifierFor");
+        videoClassifierFor = (Closure<?>) project.getExtensions().getExtraProperties()
+                .get("videoNativeClassifierFor");
     }
 
     @Test
@@ -34,6 +38,26 @@ class SlangPlatformsTest {
         assertEquals("linux-aarch64", classify("linux", "aarch64", null));
         assertEquals("macos-x86_64", classify("Mac OS X", "x86-64", null));
         assertEquals("macos-aarch64", classify("darwin", "arm64-v8a", null));
+    }
+
+    @Test
+    void mapsVideoClassifiersToJavaCppNames() {
+        assertEquals("windows-x86_64", classifyVideo("Windows 10", "amd64", null));
+        assertEquals("linux-x86_64", classifyVideo("GNU/Linux", "x64", null));
+        assertEquals("linux-arm64", classifyVideo("linux", "aarch64", null));
+        assertEquals("macosx-x86_64", classifyVideo("Mac OS X", "x86-64", null));
+        assertEquals("macosx-arm64", classifyVideo("darwin", "arm64", null));
+        // FFmpeg has no windows-arm64 build: build without video natives instead
+        // of resolving an artifact that does not exist.
+        assertNull(classifyVideo("Windows 11", "arm64", null));
+    }
+
+    @Test
+    void videoOverrideIsValidated() {
+        assertEquals("macosx-arm64", classifyVideo("linux", "amd64", "MACOSX-ARM64"));
+        GradleException error = assertThrows(GradleException.class,
+                () -> classifyVideo("linux", "amd64", "windows-arm64"));
+        assertTrue(error.getMessage().contains("Unsupported -PvideoNativeClassifier='windows-arm64'"));
     }
 
     @Test
@@ -58,5 +82,9 @@ class SlangPlatformsTest {
 
     private static String classify(String os, String arch, String override) {
         return (String) classifierFor.call(os, arch, override);
+    }
+
+    private static String classifyVideo(String os, String arch, String override) {
+        return (String) videoClassifierFor.call(os, arch, override);
     }
 }

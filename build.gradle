@@ -50,10 +50,32 @@ base {
     archivesName = mod_id
 }
 
-def videoNativeClassifier = providers.gradleProperty('videoNativeClassifier').getOrElse(
-        slangNativeClassifierFor(System.getProperty('os.name'), System.getProperty('os.arch'), null)
-                .replace('macos-', 'macosx-')
-                .replace('-aarch64', '-arm64'))
+// The installable JAR ships JavaCPP/FFmpeg natives for every desktop platform
+// FFmpeg publishes. `-PvideoNativeClassifiers=linux-x86_64,windows-x86_64`
+// trims the universal set (for example to keep CI artifacts small).
+def videoNativeClassifiers = providers.gradleProperty('videoNativeClassifiers')
+        .map { String value ->
+            value.split(',').collect { it.trim().toLowerCase(Locale.ROOT) }.findAll { !it.isEmpty() }
+        }
+        .getOrElse(videoSupportedNativeClassifiers as List<String>)
+if (videoNativeClassifiers.isEmpty()) {
+    throw new GradleException('videoNativeClassifiers must list at least one JavaCPP platform classifier')
+}
+def unknownVideoClassifiers = videoNativeClassifiers.findAll { !videoSupportedNativeClassifiers.contains(it) }
+if (!unknownVideoClassifiers.isEmpty()) {
+    throw new GradleException("Unsupported videoNativeClassifiers ${unknownVideoClassifiers}. Supported classifiers: ${videoSupportedNativeClassifiers.join(', ')}")
+}
+
+// Development runtime natives: host platform only. null on hosts FFmpeg has no
+// natives for (windows-aarch64); the client starts, video backgrounds degrade.
+def videoNativeClassifier = videoNativeClassifierFor(
+        System.getProperty('os.name'),
+        System.getProperty('os.arch'),
+        findProperty('videoNativeClassifier'))
+if (videoNativeClassifier == null) {
+    logger.warn("No JavaCPP/FFmpeg natives for ${System.getProperty('os.name')} ${System.getProperty('os.arch')}; " +
+            "video backgrounds are unavailable in this development runtime.")
+}
 
 // Mojang ships Java 25 to end users in 26.3, so mods should target Java 25.
 java.toolchain.languageVersion = JavaLanguageVersion.of(25)
@@ -144,23 +166,30 @@ dependencies {
     implementation "org.json:json:${json_version}"
     jarJar "org.json:json:${json_version}"
 
-    // Video-only JavaCV stack. Do not use javacv-platform: it also pulls OpenCV and
-    // native binaries for every supported platform.
+    // Video-only JavaCV stack. Do not use javacv-platform: it also pulls OpenCV.
+    // The class jars are platform independent; the host-native pair is added
+    // only where FFmpeg actually publishes natives.
     implementation("org.bytedeco:javacv:${javacv_version}") { transitive = false }
     implementation("org.bytedeco:javacpp:${javacv_version}") { transitive = false }
-    implementation("org.bytedeco:javacpp:${javacv_version}:${videoNativeClassifier}") { transitive = false }
     implementation("org.bytedeco:ffmpeg:${ffmpeg_version}") { transitive = false }
-    implementation("org.bytedeco:ffmpeg:${ffmpeg_version}:${videoNativeClassifier}") { transitive = false }
+    if (videoNativeClassifier != null) {
+        implementation("org.bytedeco:javacpp:${javacv_version}:${videoNativeClassifier}") { transitive = false }
+        implementation("org.bytedeco:ffmpeg:${ffmpeg_version}:${videoNativeClassifier}") { transitive = false }
+    }
 
     // Native + full JavaCV class stack for the installable JAR, unpacked flat
     // (see installableJar). FFmpegFrameGrabber pulls in classes such as
     // FFmpegLogCallback at runtime, so the complete javacv set must ship, not
-    // the slim video-subset used by the dev JAR.
+    // the slim video-subset used by the dev JAR. Natives for every supported
+    // desktop platform are merged so one JAR runs on Windows, Linux and macOS,
+    // on both x86_64 and ARM64 where FFmpeg ships a build.
     javaCvNatives("org.bytedeco:javacpp:${javacv_version}") { transitive = false }
-    javaCvNatives("org.bytedeco:javacpp:${javacv_version}:${videoNativeClassifier}") { transitive = false }
     javaCvNatives("org.bytedeco:ffmpeg:${ffmpeg_version}") { transitive = false }
-    javaCvNatives("org.bytedeco:ffmpeg:${ffmpeg_version}:${videoNativeClassifier}") { transitive = false }
     javaCvNatives("org.bytedeco:javacv:${javacv_version}") { transitive = false }
+    videoNativeClassifiers.each { classifier ->
+        javaCvNatives("org.bytedeco:javacpp:${javacv_version}:${classifier}") { transitive = false }
+        javaCvNatives("org.bytedeco:ffmpeg:${ffmpeg_version}:${classifier}") { transitive = false }
+    }
 
     slangBuildkitRuntime "io.github.refux:slang-java:${slang_java_version}"
     slangBuildkitNatives "io.github.refux:slang-java-natives:${slang_java_version}:${slangNativeClassifierFor(System.getProperty('os.name'), System.getProperty('os.arch'), findProperty('slangNativeClassifier'))}"
@@ -172,9 +201,9 @@ dependencies {
     testRuntimeOnly "org.junit.platform:junit-platform-launcher"
 }
 
-// Enable JUnit 5 for the test source set. The `test` task stays out of the
-// `check`/`build` lifecycle so CI distribution verification is unaffected;
-// it can be invoked directly with `gradlew test`.
+// Enable JUnit 5 for the test source set. NeoGradle attaches Minecraft's
+// runtime (and therefore the asset download) to `test`; use
+// `-x neoFormJoined26.3-1DownloadAssets` when building offline.
 tasks.named('test') {
     useJUnitPlatform()
     testLogging {
@@ -197,6 +226,14 @@ def installableJar = tasks.named('jarJar', JarJar) {
     // classes and platform DLLs from plain JAR entries; a nested jar defeats
     // that under the FML modular classloader and fails with
     // NoClassDefFoundError on the avutil static initializer.
+    //
+    // The per-platform JavaCPP/FFmpeg jars repeat MANIFEST.MF, module-info and
+    // Maven metadata; none of it is needed next to the flat classes/natives.
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    exclude 'META-INF/MANIFEST.MF'
+    exclude 'META-INF/versions/**'
+    exclude 'META-INF/maven/**'
+    exclude 'META-INF/native-image/**'
     from({ project.configurations.javaCvNatives.collect { zipTree(it) } })
 }
 
@@ -205,6 +242,10 @@ tasks.register('verifyDistribution', VerifyDistribution) {
     description = 'Verifies the directly installable NeoForge JarJar artifact.'
     archiveFile = installableJar.flatMap { it.archiveFile }
     generatedShaders = geminiSlang.outputDirectory
+    // Every platform the JAR claims to support must actually carry both the
+    // JavaCPP and FFmpeg native payloads; a silent partial merge would only
+    // surface as NoClassDefFoundError on the user's machine.
+    expectedNativePlatforms.set(videoNativeClassifiers)
 }
 
 tasks.named('check') {

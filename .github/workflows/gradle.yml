@@ -15,8 +15,15 @@ on:
 
 jobs:
   build:
+    # Build on every supported desktop host: this exercises the OS/arch
+    # detection, the host-only development natives and the universal
+    # installable JAR (Windows x86_64, Linux x86_64, macOS x86_64/arm64).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
 
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
 
@@ -35,7 +42,11 @@ jobs:
 
     - name: Build with Gradle Wrapper
       # Keep CI memory usage bounded while NeoForm downloads and prepares assets.
-      run: ./gradlew build --no-daemon --no-parallel --max-workers=2
+      # Git Bash on the Windows runner honours the wrapper's shebang.
+      shell: bash
+      run: |
+        chmod +x ./gradlew || true
+        ./gradlew build --no-daemon --no-parallel --max-workers=2
 
     # NOTE: The Gradle Wrapper is the default and recommended way to run Gradle (https://docs.gradle.org/current/userguide/gradle_wrapper.html).
     # If your project does not have the Gradle Wrapper configured, you can use the following configuration to run Gradle with a specified version.

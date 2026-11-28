@@ -97,6 +97,12 @@ public class GeminiLoadingOverlay extends Overlay {
     // ========================
     private static final long MIN_DISPLAY_MILLIS = 1000L;
     private static final long TRANSITION_TIME = 650L;
+    /**
+     * 驻留阶段最长等待时间：正常情况下任意按键/点击确认进入主菜单；窗口未获得
+     * 焦点、输入后端异常或用户不知道要按键时，超时后自动进入，避免启动画面
+     * 永久停留（表现上就是“游戏起不来”）。
+     */
+    private static final long WAIT_TIMEOUT_MILLIS = 8000L;
 
     /**
      * 渲染管线：GUI_SNIPPET 派生 + 关闭背面剔除（扇形与条带的绕向随路径
@@ -158,6 +164,14 @@ public class GeminiLoadingOverlay extends Overlay {
                 this.minecraft.gui.screen().init(this.minecraft.getWindow().getGuiScaledWidth(),
                         this.minecraft.getWindow().getGuiScaledHeight());
             }
+        }
+
+        // 输入没有送达（窗口未聚焦 / 输入后端异常）时不能让启动画面永久驻留。
+        if (this.finishHandled && this.transitionStart < 0L
+                && this.waitingSince > 0L
+                && Util.getMillis() - this.waitingSince >= WAIT_TIMEOUT_MILLIS) {
+            this.transitionStart = Util.getMillis();
+            LOGGER.info("Loading screen input wait timed out; continuing to the main menu");
         }
     }
 

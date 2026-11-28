@@ -138,6 +138,15 @@ public class Md3SearchBar {
         model.setFocused(true);
     }
 
+    /** Re-arms SDL text input after a screen switch without stealing focus. */
+    public void requestTextInput() {
+        model.requestTextInput();
+    }
+
+    public boolean isFocused() {
+        return model.isFocused();
+    }
+
     public String getFilterText() {
         return model.getFilterText();
     }

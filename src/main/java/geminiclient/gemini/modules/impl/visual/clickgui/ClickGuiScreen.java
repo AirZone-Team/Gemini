@@ -26,6 +26,10 @@ public class ClickGuiScreen extends AbstractClickGuiScreen {
     private final SpringAnimation scrollSpring = SpringAnimation.smooth();
     private static final float SCROLL_SPEED = 15.0f;
 
+    /** Ignore characters produced by the key press that opened the GUI. */
+    private static final long OPEN_KEY_IGNORE_MS = 180;
+    private final long ignoreKeyCharsUntil = System.currentTimeMillis() + OPEN_KEY_IGNORE_MS;
+
     public float getScrollOffset() {
         return this.scrollOffset;
     }
@@ -44,6 +48,14 @@ public class ClickGuiScreen extends AbstractClickGuiScreen {
             categoryPanels.add(panel);
             panelX += panelWidth + 10;
         }
+    }
+
+    @Override
+    protected void init() {
+        super.init();
+        // The classic search bar starts focused; Gui#setScreen stops SDL text
+        // input on every screen change, so re-arm it once the screen is active.
+        searchWidget.requestTextInput();
     }
 
     @Override
@@ -143,6 +155,10 @@ public class ClickGuiScreen extends AbstractClickGuiScreen {
 
     @Override
     public boolean charTyped(CharacterEvent event) {
+        // 用键盘快捷键打开 GUI 的那一下，字符不该落进搜索框
+        if (System.currentTimeMillis() < ignoreKeyCharsUntil) {
+            return true;
+        }
         // Forward typed text to the search widget (layout/shift resolved by MC)
         if (searchWidget.charTyped(event)) {
             return true;

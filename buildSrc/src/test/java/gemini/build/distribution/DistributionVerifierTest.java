@@ -27,6 +27,21 @@ class DistributionVerifierTest {
     }
 
     @Test
+    void verifiesEveryDeclaredNativePlatform() throws IOException {
+        Path archive = distribution(Map.of(
+                "org/bytedeco/javacpp/linux-x86_64/libjnijavacpp.so", new byte[]{1},
+                "org/bytedeco/ffmpeg/linux-x86_64/libjniavcodec.so", new byte[]{1}));
+
+        assertDoesNotThrow(() -> DistributionVerifier.verify(archive, generatedShaders(),
+                java.util.Set.of("windows-x86_64", "linux-x86_64")));
+
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> DistributionVerifier.verify(archive, generatedShaders(),
+                        java.util.Set.of("windows-x86_64", "linux-x86_64", "macosx-arm64")));
+        assertTrue(error.getMessage().contains("natives missing for platform macosx-arm64"));
+    }
+
+    @Test
     void reportsShadersMissingFromAndStrayInTheDistribution() throws IOException {
         Path root = generatedShaders();
         java.nio.file.Files.write(root.resolve("assets/gemini/shaders/generated/only-in-sources.vsh"),

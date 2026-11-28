@@ -1,6 +1,7 @@
 package geminiclient.gemini.modules.impl.visual.clickgui;
 
 import geminiclient.gemini.customRenderer.cpu.CustomRoundedRectRenderer;
+import geminiclient.gemini.utils.TextInputHelper;
 import geminiclient.gemini.utils.animation.SpringAnimation;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.input.CharacterEvent;
@@ -36,6 +37,10 @@ public class SearchWidget {
 
     public void render(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTicks) {
         model.tick();
+        if (model.isFocused()) {
+            // Keep the IME candidate window anchored to the field.
+            TextInputHelper.setArea(x, y, x + width, y + height);
+        }
 
         focusSpring.setTarget(model.isFocused() ? 1.0f : 0.0f);
         focusSpring.update(partialTicks);
@@ -87,6 +92,11 @@ public class SearchWidget {
 
     public boolean isHovered(double mouseX, double mouseY) {
         return mouseX >= x && mouseX <= x + width && mouseY >= y && mouseY <= y + height;
+    }
+
+    /** Re-arms SDL text input after a screen switch without stealing focus. */
+    public void requestTextInput() {
+        model.requestTextInput();
     }
 
     public String getFilterText() {

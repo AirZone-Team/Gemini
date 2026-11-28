@@ -36,6 +36,28 @@ Gemini 是一个基于 **NeoForge** 的 Minecraft 客户端研究项目，重点
 - Minecraft `26.3`
 - NeoForge `26.3.0.10-beta`
 
+## 平台支持
+
+可安装 JAR 是跨平台的：同一份 `installable` 产物内置 Windows、Linux、macOS 的 JavaCPP/FFmpeg 原生库，不需要按平台分别构建。
+
+| 平台 | 启动客户端 | 自定义视频壁纸 |
+| --- | --- | --- |
+| Windows x86_64 | ✅ | ✅ |
+| Linux x86_64 | ✅ | ✅ |
+| Linux ARM64 | ✅ | ✅ |
+| macOS x86_64 | ✅ | ✅ |
+| macOS ARM64（Apple Silicon） | ✅ | ✅ |
+| Windows ARM64 | ✅ | ❌（上游 FFmpeg 未发布 `windows-arm64` 原生库，主菜单回退到内置网格背景） |
+
+开发环境只会解析当前主机的原生库；如果当前平台没有 FFmpeg 原生库（Windows ARM64），`runClient` 仍可启动，只是视频壁纸不可用。
+
+默认安装包会合并全部受支持平台的原生库（约 140 MB）。如果只需要发布其中几个平台，可以用 Gradle 属性裁剪：
+
+```bash
+# 只带 Windows x86_64 与 Linux x86_64
+./gradlew build -PvideoNativeClassifiers=windows-x86_64,linux-x86_64
+```
+
 ## 构建
 
 Windows:
@@ -56,11 +78,27 @@ Linux / macOS:
 build/libs/gemini-1.0-SNAPSHOT-installable.jar
 ```
 
-如果只需要验证最终可安装产物：
+如果只需要验证最终可安装产物（包括每个声明平台的原生库是否齐全）：
 
 ```bash
 ./gradlew verifyDistribution
 ```
+
+NeoGradle 会为 `test` / `runClient` 拉取 Minecraft 资源（约 465 MB）。网络无法访问 Mojang 资源服务器时，可以跳过资源下载（不影响编译、打包和发行包校验）：
+
+```bash
+./gradlew build -x neoFormJoined26.3-1DownloadAssets
+```
+
+## 启动排查
+
+- **`java: command not found` / 版本不对**：确认 `java -version` 为 25，或设置 `JAVA_HOME` 指向 JDK 25。
+- **加载画面停住**：加载完成后任意按键或点击即可进入主菜单；如果窗口没有收到输入，8 秒后会自动继续。
+- **卡在资源下载 / SSL 握手失败**：Mojang 资源服务器网络不稳定。资源已缓存时可跳过下载：
+  ```bash
+  ./gradlew runClient -x neoFormJoined26.3-1DownloadAssets
+  ```
+- **视频壁纸不显示**：确认当前平台在[平台支持](#平台支持)表中；Windows ARM64 没有上游 FFmpeg 原生库，会回退到内置网格背景。
 
 ## 安装
 

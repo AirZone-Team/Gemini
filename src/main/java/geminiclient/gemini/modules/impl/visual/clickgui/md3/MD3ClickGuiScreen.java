@@ -12,6 +12,7 @@ import geminiclient.gemini.modules.impl.visual.clickgui.SearchFilterModel;
 import geminiclient.gemini.modules.impl.visual.clickgui.md3.component.Md3ModuleComponent;
 import geminiclient.gemini.modules.impl.visual.clickgui.md3.component.Md3Overlay;
 import geminiclient.gemini.utils.KeyUtils;
+import geminiclient.gemini.utils.TextInputHelper;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
@@ -100,6 +101,9 @@ public class MD3ClickGuiScreen extends AbstractClickGuiScreen implements Md3Over
             winX = viewportLeft + (viewportWidth - winW) / 2;
             winY = viewportTop + (viewportHeight - winH) / 2;
         }
+        // Ctrl+K focus may survive a screen switch; Gui#setScreen stops SDL
+        // text input globally, so re-arm it for the active screen.
+        searchBar.requestTextInput();
     }
 
     private float scale() {
@@ -287,6 +291,7 @@ public class MD3ClickGuiScreen extends AbstractClickGuiScreen implements Md3Over
                 Md3Theme.ON_SURFACE_VARIANT);
 
         searchBar.render(gui, mouseX, mouseY, 0f);
+        updateSearchTextInputArea();
 
         if (isOverClose(mouseX, mouseY)) {
             CustomRoundedRectRenderer.drawRoundedRect(gui, winX + winW - 46,
@@ -295,6 +300,22 @@ public class MD3ClickGuiScreen extends AbstractClickGuiScreen implements Md3Over
         }
         Md3RenderUtils.drawClose(gui, winX + winW - 26, renderWinY + APP_BAR_H / 2,
                 10, Md3Theme.ON_SURFACE_VARIANT);
+    }
+
+    /**
+     * Anchors the IME candidate window to the search bar. The bar's rectangle
+     * is in logical coordinates, so undo the pane's scale transform first.
+     */
+    private void updateSearchTextInputArea() {
+        if (!searchBar.isFocused()) return;
+        float s = scale();
+        float pivotX = this.width / 2f;
+        float pivotY = this.height / 2f;
+        int x0 = Math.round(pivotX + (searchBar.x - pivotX) * s);
+        int y0 = Math.round(pivotY + (searchBar.y - pivotY) * s);
+        int x1 = Math.round(pivotX + (searchBar.x + searchBar.width - pivotX) * s);
+        int y1 = Math.round(pivotY + (searchBar.y + searchBar.height - pivotY) * s);
+        TextInputHelper.setArea(x0, y0, x1, y1);
     }
 
     private void renderSectionHeader(GuiGraphicsExtractor gui) {

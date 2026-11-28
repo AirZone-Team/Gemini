@@ -12,6 +12,7 @@ import geminiclient.gemini.customRenderer.glsl.CustomFontRenderer.GlyphFont;
 import geminiclient.gemini.customRenderer.glsl.InfiniteGridRenderer;
 import geminiclient.gemini.modules.impl.visual.clickgui.md3.Md3RenderUtils;
 import geminiclient.gemini.modules.impl.visual.clickgui.md3.Md3Theme;
+import geminiclient.gemini.utils.TextInputHelper;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.CharacterEvent;
@@ -1104,16 +1105,33 @@ public class AltManagerScreen extends Screen {
     // ========================
 
     private void openModal(Modal m) {
-        if (modal != null) modal.onClose();
+        if (modal != null) {
+            // Hand text input over explicitly: stop(owner) only acts on the
+            // current owner, so the outgoing modal must release it itself.
+            TextInputHelper.stop(modal);
+            modal.onClose();
+        }
         modal = m;
         closingModal = null;
+        syncModalTextInput();
     }
 
     private void closeModal() {
         if (modal == null) return;
+        TextInputHelper.stop(modal);
         modal.onClose();
         closingModal = modal;
         modal = null;
+    }
+
+    /** Starts/stops SDL text input to match the open modal's current state. */
+    private void syncModalTextInput() {
+        if (modal == null) return;
+        if (modal.wantsTextInput()) {
+            TextInputHelper.start(modal);
+        } else {
+            TextInputHelper.stop(modal);
+        }
     }
 
     /** 模态框基类：面板由屏幕统一绘制（磨砂玻璃 + 标题 + 分隔线），内容子类负责。 */
@@ -1126,6 +1144,11 @@ public class AltManagerScreen extends Screen {
         abstract boolean keyPressed(KeyEvent event);
 
         boolean charTyped(CharacterEvent event) {
+            return false;
+        }
+
+        /** Whether this modal currently needs SDL text input (typing/IME). */
+        boolean wantsTextInput() {
             return false;
         }
 
@@ -1269,6 +1292,8 @@ public class AltManagerScreen extends Screen {
             int fieldY = Math.round(y - 8f);
             int fieldW = Math.round(width + 20f);
             int fieldH = Math.round(font.lineHeight + 16f);
+            // Keep the IME candidate window attached to this field.
+            TextInputHelper.setArea(fieldX, fieldY, fieldX + fieldW, fieldY + fieldH);
             // MD3 outlined text field：实底 + 1px primary 描边（弹层内始终处于焦点态）
             CustomRoundedRectRenderer.drawRoundedRect(gui, fieldX, fieldY, fieldW, fieldH,
                     Md3Theme.R_SMALL, scaleAlpha(FIELD_SURFACE, alphaScale));
@@ -1494,6 +1519,9 @@ public class AltManagerScreen extends Screen {
             hHover.reset();
             vHover.reset();
             if (s == MsState.WAITING) waitStartMs = System.currentTimeMillis();
+            // MANUAL is the only state with a text field; the other states must
+            // not keep SDL text input (and the IME) captured.
+            AltManagerScreen.this.syncModalTextInput();
         }
 
         private void startAutoLogin() {
@@ -1633,6 +1661,11 @@ public class AltManagerScreen extends Screen {
         }
 
         @Override
+        boolean wantsTextInput() {
+            return state == MsState.MANUAL;
+        }
+
+        @Override
         void onClose() {
             if (future != null && !future.isDone()) {
                 MicrosoftAuthService.cancelActive();
@@ -1730,6 +1763,11 @@ public class AltManagerScreen extends Screen {
         @Override
         boolean charTyped(CharacterEvent event) {
             nameField.charTyped(event.codepoint());
+            return true;
+        }
+
+        @Override
+        boolean wantsTextInput() {
             return true;
         }
     }

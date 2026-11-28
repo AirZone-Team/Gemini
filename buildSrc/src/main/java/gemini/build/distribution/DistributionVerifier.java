@@ -41,11 +41,24 @@ public final class DistributionVerifier {
     }
 
     public static void verify(Path archive, Path generatedShaderRoot) throws IOException {
+        verify(archive, generatedShaderRoot, Set.of());
+    }
+
+    /**
+     * @param expectedNativePlatforms JavaCPP classifiers (for example
+     *                                {@code linux-x86_64}) that must each carry
+     *                                both JavaCPP and FFmpeg native libraries.
+     *                                Empty skips the per-platform coverage check.
+     */
+    public static void verify(Path archive, Path generatedShaderRoot,
+                              Set<String> expectedNativePlatforms) throws IOException {
         Set<String> expectedShaders = generatedShaderPaths(generatedShaderRoot);
         List<String> errors = new ArrayList<>();
         Map<String, byte[]> nestedJars = new LinkedHashMap<>();
         Set<String> javaCvClasses = new java.util.HashSet<>();
         Set<String> packagedShaders = new java.util.HashSet<>();
+        Set<String> javaCppNativePlatforms = new java.util.HashSet<>();
+        Set<String> ffmpegNativePlatforms = new java.util.HashSet<>();
         boolean hasJavaCppClasses = false;
         boolean hasJavaCppNative = false;
         boolean hasFfmpegClasses = false;
@@ -72,9 +85,17 @@ public final class DistributionVerifier {
                 boolean nativeLib = lower.endsWith(".dll") || lower.endsWith(".so") || lower.endsWith(".dylib");
                 if (nativeLib && name.startsWith("org/bytedeco/javacpp/")) {
                     hasJavaCppNative = true;
+                    String platform = nativePlatform(name, "org/bytedeco/javacpp/");
+                    if (platform != null) {
+                        javaCppNativePlatforms.add(platform);
+                    }
                 }
                 if (nativeLib && name.startsWith("org/bytedeco/ffmpeg/")) {
                     hasFfmpegNative = true;
+                    String platform = nativePlatform(name, "org/bytedeco/ffmpeg/");
+                    if (platform != null) {
+                        ffmpegNativePlatforms.add(platform);
+                    }
                 }
                 if (isShaderResource(name)) {
                     packagedShaders.add(name);
@@ -100,6 +121,7 @@ public final class DistributionVerifier {
         }
         verifyNestedJars(nestedJars, errors);
         verifyFlatNativeStack(hasJavaCppClasses, hasJavaCppNative, hasFfmpegClasses, hasFfmpegNative, errors);
+        verifyNativePlatformCoverage(expectedNativePlatforms, javaCppNativePlatforms, ffmpegNativePlatforms, errors);
 
         if (!errors.isEmpty()) {
             throw new IllegalStateException("Distribution verification failed for " + archive + ":\n - "
@@ -162,6 +184,27 @@ public final class DistributionVerifier {
         }
         if (!hasFfmpegNative) {
             errors.add("FFmpeg native libraries are not unpacked in the JAR root");
+        }
+    }
+
+    /** Platform directory of a native entry such as {@code .../linux-x86_64/libfoo.so}. */
+    private static String nativePlatform(String entryName, String prefix) {
+        String rest = entryName.substring(prefix.length());
+        int slash = rest.indexOf('/');
+        return slash > 0 ? rest.substring(0, slash) : null;
+    }
+
+    private static void verifyNativePlatformCoverage(Set<String> expected,
+                                                     Set<String> javaCppPlatforms,
+                                                     Set<String> ffmpegPlatforms,
+                                                     List<String> errors) {
+        for (String platform : expected) {
+            if (!javaCppPlatforms.contains(platform)) {
+                errors.add("JavaCPP natives missing for platform " + platform);
+            }
+            if (!ffmpegPlatforms.contains(platform)) {
+                errors.add("FFmpeg natives missing for platform " + platform);
+            }
         }
     }
 
