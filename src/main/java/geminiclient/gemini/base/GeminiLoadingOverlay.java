@@ -41,14 +41,19 @@ import static geminiclient.gemini.utils.ResourceLocationUtils.getIdentifier;
  * （{@link #drawMenuMark}）。</p>
  *
  * <p>渲染约束：星形与环形优先走 {@link SdfUIRenderer#drawLoaderStar} /
- * {@link SdfUIRenderer#drawLoaderRing} 的 fwidth 反走样路径，但 {@code gemini:shaders/**}
- * 要等初始资源重载把 {@code ShaderManager} 自己的管线缓存装上去才编得出来——那已经是重载收尾
- * 阶段，所以加载动画全程走 CPU 几何兜底：三角形扇（填充）与条带（描边、环带）以 POSITION_COLOR
- * 四边形提交——{@link #STAR_PIPELINE} 仅从 {@code GUI_SNIPPET} 派生并关闭背面剔除，复用原版
- * {@code core/gui} 着色器（{@code loadCriticalShaders} 已把它连同 {@code GUI}/{@code
- * GUI_TEXTURED} 一起编进读原版包的兜底设备缓存），不引入任何新着色器；边缘质量由离散段数决定，
- * 无抗锯齿。重载就绪前绝不能提交自定义管线：兜底缓存看不见 mod 着色器源，编译返回 null 后
- * {@code RenderSystem#getCompiledPipeline} 会直接抛 {@code IllegalStateException} 崩帧。</p>
+ * {@link SdfUIRenderer#drawLoaderRing} 的 fwidth 反走样路径。原版 {@code preloadUiShader}
+ * 的兜底缓存只读原版包，看不见 {@code assets/gemini/shaders/**}，所以
+ * {@link geminiclient.gemini.customRenderer.glsl.LoaderShaderPreload} 在
+ * {@code loadCriticalShaders} 阶段接管了这次预载（原版源 + classpath 上的 gemini
+ * 着色器），并提前编译两条 loader SDF 管线——加载动画从第一帧起就是 SDF，而不是
+ * 只在重载完成后的驻留阶段。预载失败时仍退回 CPU 几何兜底：三角形扇（填充）与条带
+ * （描边、环带）以 POSITION_COLOR 四边形提交——{@link #STAR_PIPELINE} 仅从
+ * {@code GUI_SNIPPET} 派生并关闭背面剔除，复用原版 {@code core/gui} 着色器，不引入
+ * 任何新着色器；边缘质量由离散段数决定，无抗锯齿。未编译成功的自定义管线绝不能提交：
+ * 兜底缓存里编译返回 null 后 {@code RenderSystem#getCompiledPipeline} 会直接抛
+ * {@code IllegalStateException} 崩帧，因此 SDF 分支以
+ * {@link geminiclient.gemini.customRenderer.glsl.CustomRendererRegistry#areLoaderSdfReady()}
+ * 为准。</p>
  *
  * <p>生命周期与原版一致：{@link #tick()} 在重载完成后调用
  * {@code checkExceptions()} 与 onFinish 消费者（失败回滚 / 成功流转主菜单），
@@ -319,14 +324,15 @@ public class GeminiLoadingOverlay extends Overlay {
     }
 
     /**
-     * 进度条能否走 SDF：判据见 {@link CustomRendererRegistry#areShadersReady()}——初始资源
-     * 重载 apply 之前设备只有读原版包的兜底管线缓存，编译不出 {@code gemini:} 管线，提交即
-     * 崩帧。所以整个加载动画走 CPU 网格兜底（三角形扇填充 + 条带描边/环带，
-     * {@link #STAR_PIPELINE} 复用原版 {@code core/gui} 着色器），无抗锯齿；重载结束后才轮到
-     * {@link SdfUIRenderer#drawLoaderStar} / {@link SdfUIRenderer#drawLoaderRing} 的 fwidth 路径。
+     * 进度条能否走 SDF：判据见 {@link CustomRendererRegistry#areLoaderSdfReady()}。
+     * 两条 loader 管线在首帧之前就被
+     * {@link geminiclient.gemini.customRenderer.glsl.LoaderShaderPreload} 编译进兜底
+     * 缓存，所以整段加载动画（而不只是重载完成后的驻留阶段）都能走 fwidth 路径；
+     * 预载失败时退回 CPU 网格（三角形扇填充 + 条带描边/环带，
+     * {@link #STAR_PIPELINE} 复用原版 {@code core/gui} 着色器），无抗锯齿。
      */
     private static boolean sdfReady() {
-        if (!CustomRendererRegistry.areShadersReady()) {
+        if (!CustomRendererRegistry.areLoaderSdfReady()) {
             return false;
         }
         if (!sdfLogged) {

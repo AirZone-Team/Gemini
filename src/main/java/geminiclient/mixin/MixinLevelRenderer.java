@@ -7,6 +7,7 @@ import geminiclient.gemini.Gemini;
 import geminiclient.gemini.event.EventTypes;
 import geminiclient.gemini.event.events.impl.Render3DEvent;
 import geminiclient.gemini.modules.impl.visual.KillEffect;
+import geminiclient.gemini.modules.impl.visual.WetGround;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
@@ -90,5 +91,17 @@ public class MixinLevelRenderer {
         poseStack.mulPose(cameraState.viewRotationMatrix);
         Gemini.eventManager.post(EventTypes.RENDER_3D, new Render3DEvent(poseStack,
                 Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false)));
+
+        // ── Wet-ground reflections ───────────────────────────────────
+        // This is the last moment the level depth buffer is intact:
+        // GameRenderer#render3dHud clears the main depth before the hand, and
+        // GameRenderer#render clears it again before the GUI. A depth-aware
+        // screen-space pass hung off the GUI call would read an empty depth
+        // buffer and skip every pixel. Running after RENDER_3D also means the
+        // scene copy already contains the client's own world effects.
+        WetGround wetGround = Gemini.moduleManager.getModule(WetGround.class);
+        if (wetGround != null && wetGround.enabled) {
+            wetGround.processPost(cameraState.fogData.color);
+        }
     }
 }

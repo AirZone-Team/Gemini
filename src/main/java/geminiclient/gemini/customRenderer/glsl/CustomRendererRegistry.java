@@ -19,6 +19,8 @@ import geminiclient.gemini.customRenderer.glsl.modules.MipBloomProcessor;
 import geminiclient.gemini.customRenderer.glsl.modules.SweepAttackRenderer;
 import geminiclient.gemini.customRenderer.glsl.modules.ThaumaturgyRenderer;
 import geminiclient.gemini.customRenderer.glsl.modules.TrajectoriesRenderer;
+import geminiclient.gemini.customRenderer.glsl.modules.VolumetricFogRenderer;
+import geminiclient.gemini.customRenderer.glsl.modules.WetGroundRenderer;
 import geminiclient.gemini.customRenderer.glsl.modules.Osu4kNoteRenderer;
 import geminiclient.gemini.modules.impl.visual.effectDisplay.Md3ShadowRenderer;
 import geminiclient.gemini.customRenderer.glsl.CustomFontRenderer;
@@ -48,6 +50,12 @@ public final class CustomRendererRegistry {
     private static volatile boolean pipelinesResolvable;
 
     /**
+     * 加载画面的两条 SDF 管线是否已在兜底缓存中编译完成（早于首轮资源重载，
+     * 由 {@link LoaderShaderPreload} 在 {@code GameRenderer#preloadUiShader} 阶段置真）。
+     */
+    private static volatile boolean loaderSdfReady;
+
+    /**
      * 能否提交 {@code gemini:} 自定义管线。
      *
      * <p>初始重载 apply 之前，设备只用 {@code GameRenderer#preloadUiShader} 装的兜底管线缓存，
@@ -67,6 +75,21 @@ public final class CustomRendererRegistry {
         }
         pipelinesResolvable = true;
         return true;
+    }
+
+    /**
+     * 启动加载画面能否走 SDF：两条 loader 管线在首帧之前就被
+     * {@link LoaderShaderPreload} 编译进兜底缓存，所以整个加载动画（而不只是重载
+     * 完成后的驻留阶段）都可以使用 fwidth 反走样。预载失败时退回旧判据，即等
+     * {@link #areShadersReady()} 成立后再切 SDF。
+     */
+    public static boolean areLoaderSdfReady() {
+        return loaderSdfReady || areShadersReady();
+    }
+
+    /** 由 {@link LoaderShaderPreload} 在两条 loader SDF 管线编译成功后调用。 */
+    public static void markLoaderSdfReady() {
+        loaderSdfReady = true;
     }
 
     /**
@@ -100,6 +123,8 @@ public final class CustomRendererRegistry {
         BlackHolePetRenderer.registerPipeline(registry);
         VFXManager.registerPipeline(registry);
         InfiniteGridRenderer.registerPipeline(registry);
+        VolumetricFogRenderer.registerPipeline(registry);
+        WetGroundRenderer.registerPipeline(registry);
         Osu4kNoteRenderer.registerPipeline(registry);
     }
 }

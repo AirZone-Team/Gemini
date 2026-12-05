@@ -62,7 +62,11 @@ public class ModuleManager {
                 new BlackHolePet(),
                 new Disabler(),
                 new Blink(),
-                new Osu4k()
+                new Osu4k(),
+                new WetGround(),
+                // Last: its world-space volume is the air the other world
+                // effects sit in, so it must render after them.
+                new VolumetricFog()
         );
     }
 

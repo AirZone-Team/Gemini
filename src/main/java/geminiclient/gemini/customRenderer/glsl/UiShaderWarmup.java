@@ -6,6 +6,8 @@ import geminiclient.gemini.base.BackgroundSelectorScreen;
 import geminiclient.gemini.base.I18n;
 import geminiclient.gemini.base.MainMenuScreen;
 import geminiclient.gemini.base.alt.AltManagerScreen;
+import geminiclient.gemini.customRenderer.glsl.modules.KillEffectPostProcessor;
+import geminiclient.gemini.customRenderer.glsl.modules.WetGroundRenderer;
 import geminiclient.gemini.modules.impl.visual.clickgui.md3.Md3Fonts;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelTargetBundle;
@@ -41,6 +43,9 @@ import java.util.Set;
  *   <li>Render thread, {@code apply}: the vanilla {@code minecraft:blur} post
  *       chain — the background blur rendered behind the ClickGui (blur stratum
  *       boundary), and the single most expensive lazy compile on first open.</li>
+ *   <li>Render thread, {@code apply}: the kill-effect post chain
+ *       ({@link KillEffectPostProcessor}, seventeen variants of one shader) so
+ *       the first detonation does not compile the whole chain in one frame.</li>
  *   <li>Worker thread, {@code prepare} ({@code gemini:ui_font_warmup}): the five
  *       MiSans {@link Md3Fonts} faces with printable ASCII, the main menu /
  *       alt manager / background picker sets, plus the full glyph set the
@@ -140,6 +145,24 @@ public final class UiShaderWarmup {
             CustomBlurRenderer.precompile();
         } catch (Throwable t) {
             LOGGER.warn("[UiWarmup] Region-blur pipeline warmup failed; will compile lazily", t);
+        }
+
+        // ── Kill-effect post chain (17 variants of one big shader) ──
+        // The first kill effect compiles the whole chain in one frame; doing it
+        // here moves that multi-second cost onto the loading screen.
+        try {
+            KillEffectPostProcessor.warmupPipelines();
+        } catch (Throwable t) {
+            LOGGER.warn("[UiWarmup] Kill-effect post pipeline warmup failed; will compile lazily", t);
+        }
+
+        // ── Wet-ground reflection pass ──
+        // One full-screen SSR shader; compiling it on the first rainstorm would
+        // otherwise hitch exactly when the weather changes.
+        try {
+            WetGroundRenderer.warmupPipelines();
+        } catch (Throwable t) {
+            LOGGER.warn("[UiWarmup] Wet-ground pipeline warmup failed; will compile lazily", t);
         }
 
         LOGGER.info("[UiWarmup] Pipeline warmup finished in {} ms",

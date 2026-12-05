@@ -1,8 +1,10 @@
 package geminiclient.gemini.modules;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import geminiclient.gemini.Gemini;
 import geminiclient.gemini.base.MinecraftInstance;
 import geminiclient.gemini.event.annotations.EventTarget;
+import geminiclient.gemini.event.events.impl.MouseButtonInputEvent;
 import geminiclient.gemini.event.events.impl.Render2DEvent;
 import net.minecraft.client.gui.screens.ChatScreen;
 
@@ -22,6 +24,7 @@ public class HudDragManager implements MinecraftInstance {
     private Module draggedModule = null;
     private int dragOffsetX, dragOffsetY;
     private boolean wasMouseDown = false;
+    private boolean leftMouseDown = false;
     private boolean editing = false;
 
     /**
@@ -48,12 +51,31 @@ public class HudDragManager implements MinecraftInstance {
         return module.hudX > mc.getWindow().getGuiScaledWidth() / 2;
     }
 
+    /**
+     * Tracks the physical left button. Vanilla {@code MouseHandler#isLeftPressed}
+     * is only updated while no screen is open, so polling it in the render event
+     * never reports a press during the chat-screen drag editor.
+     */
+    @SuppressWarnings("unused")
+    @EventTarget
+    public void onMouseButton(MouseButtonInputEvent event) {
+        if (event.button() != InputConstants.MOUSE_BUTTON_LEFT) {
+            return;
+        }
+        if (!(mc.gui.screen() instanceof ChatScreen)) {
+            leftMouseDown = false;
+            return;
+        }
+        leftMouseDown = event.action() == InputConstants.PRESS;
+    }
+
     @SuppressWarnings("unused")
     @EventTarget(50)
     public void onRender2D(Render2DEvent event) {
         if (!(mc.gui.screen() instanceof ChatScreen)) {
             if (draggedModule != null) draggedModule = null;
             wasMouseDown = false;
+            leftMouseDown = false;
             editing = false;
             dragRegions.clear();
             return;
@@ -72,8 +94,9 @@ public class HudDragManager implements MinecraftInstance {
             draggedModule = null;
         }
 
-        // 26.3 的输入走 SDL，GLFW 轮询恒为未按下；用 MouseHandler 的左键状态
-        boolean mouseDown = mc.mouseHandler.isLeftPressed();
+        // 26.3 的输入走 SDL；界面打开时 MouseHandler 不更新 isLeftPressed，
+        // 因此用 MouseButtonInputEvent 记录的物理左键状态
+        boolean mouseDown = leftMouseDown && mc.isWindowActive();
         int mouseX = (int) mc.mouseHandler.getScaledXPos(mc.getWindow());
         int mouseY = (int) mc.mouseHandler.getScaledYPos(mc.getWindow());
         int screenW = mc.getWindow().getGuiScaledWidth();

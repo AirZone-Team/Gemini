@@ -7,7 +7,6 @@ import geminiclient.gemini.customRenderer.GeminiRenderTargets;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.blaze3d.buffers.Std140Builder;
 import com.mojang.blaze3d.buffers.Std140SizeCalculator;
-import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.RenderTarget;
@@ -19,6 +18,8 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import net.minecraft.client.renderer.RenderPipelines;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -34,11 +35,11 @@ import static geminiclient.gemini.utils.ResourceLocationUtils.getIdentifier;
  * <pre>
  * [Scene FBO]
  *     │
- *     ├── Bright Pass (Edge) ──→ Ping A   (extract HDR + depth-edge highlights)
- *     ├── Blur H            ──→ Ping B   (separable horizontal gaussian)
- *     ├── Blur V            ──→ Ping A   (separable vertical gaussian)
+ *     ├── Bright Pass (Edge) ──→ Bloom A  (half res; HDR + depth-edge highlights)
+ *     ├── Blur H            ──→ Bloom B  (half res; separable horizontal gaussian)
+ *     ├── Blur V            ──→ Bloom A  (half res; separable vertical gaussian)
  *     │                                    ↓
- *     ├── Composite         ──→ Ping B   (scene + bloom)
+ *     ├── Composite         ──→ Ping B   (scene + upsampled bloom)
  *     ├── Screen Lighting   ──→ Ping A   (dynamic N·L lighting, depth-aware)  [NEW]
  *     ├── Distortion        ──→ Ping B   (screen-space heat haze)
  *     ├── GodRay            ──→ Ping A   (screen-space radial blur)
@@ -49,16 +50,16 @@ import static geminiclient.gemini.utils.ResourceLocationUtils.getIdentifier;
  *     ├── Glow Flash        ──→ Ping B   (pre-supernova pulse)
  *     ├── Flash Screen      ──→ Ping A   (full-screen white flash)
  *     ├── Shockwave         ──→ Ping B   (expanding shock rings)
- *     ├── Afterimage        ──→ Ping A   (temporal motion trails)
+ *     ├── Afterimage        ──→ History  (temporal motion trails, ping-ponged)
  *     └── ACES              ──→ Main FB  (HDR→LDR tone mapping)
  * </pre>
  *
- * <h3>Uniform layout (std140, 160 bytes = 10 × vec4)</h3>
+ * <h3>Uniform layout (std140, 176 bytes = 11 × vec4)</h3>
  * <pre>
  * vec4 Params:       fbWidth, fbHeight, bloomStrength, threshold
  * vec4 TimePack:     timeSec, frameIndex, 0, 0
- * vec4 Center1:      ndcX, ndcY, worldDist, 0
- * vec4 Center2:      ndcX, ndcY, 0, 0
+ * vec4 Center1:      ndcX, ndcY, worldDist, centerVis
+ * vec4 Center2:      ndcX, ndcY, active, 0
  * vec4 PassParams:   distortionStr, godRayStr, chromaticStr, bloomRadius
  * vec4 BHParams:     bhRadiusUV, bhStage, bhProgress, bhIntensity
  *                    (bhRadiusUV in the shaders' WIDTH-normalized distance
@@ -85,8 +86,18 @@ import static geminiclient.gemini.utils.ResourceLocationUtils.getIdentifier;
  * onto this frame — the screen direction of the disk normal (the world up
  * axis), its foreshortening, and which side of the ellipse is the far one.
  * Only the BLACK_HOLE pass reads it.</p>
+ *
+ * <p><b>centerVis</b> (Center1.w): 0 while the effect centre is behind the
+ * camera, ramping to 1 just in front of the view plane. Every screen-space
+ * pass here anchors on Center1 (or on the residual light, which sits next to
+ * it), and the projection below has no valid NDC once the centre is behind —
+ * it leaves (0,0), the middle of the frame. Without this gate a player facing
+ * away from the detonation still gets the flash, shockwave, heat haze and
+ * rays painted dead centre.</p>
  */
 public final class KillEffectPostProcessor {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(KillEffectPostProcessor.class);
 
     private KillEffectPostProcessor() {}
 
@@ -117,9 +128,16 @@ public final class KillEffectPostProcessor {
     private static TextureTarget pong;    // ping-pong B
     private static TextureTarget sceneCopy; // original scene snapshot
 
-    // Temporal afterimage history buffers (2-frame ring)
-    private static TextureTarget history1; // previous frame (N-1)
-    private static TextureTarget history2; // two frames ago (N-2)
+    // Bloom runs at half resolution: it is a low-frequency effect, and the
+    // three extraction/blur passes are the most expensive full-screen work in
+    // the chain. The composite pass upsamples these with a linear sampler.
+    private static TextureTarget bloomA;  // half-res bloom ping
+    private static TextureTarget bloomB;  // half-res bloom pong
+
+    // Temporal afterimage history buffers. Ping-ponged so the pass writes the
+    // other buffer instead of copying its result back into the read buffer.
+    private static TextureTarget history1; // read: previous frame (N-1)
+    private static TextureTarget history2; // write: current frame (N)
 
     // ── Uniform buffer ─────────────────────────────────────────────
 
@@ -187,7 +205,9 @@ public final class KillEffectPostProcessor {
                                 "PostUniforms", "SceneSampler", "BloomSampler", "DepthSampler")
                         : GeminiRenderPipelines.uniformAndSamplers(
                                 "PostUniforms", "SceneSampler", "BloomSampler"));
-        return builder.withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
+        // Every pass is a full-screen replacement that writes alpha 1.0, so
+        // blending only makes the GPU read the destination for nothing.
+        return builder.withColorTargetState(ColorTargetState.DEFAULT)
                 .withCull(false)
                 .build();
     }
@@ -215,6 +235,37 @@ public final class KillEffectPostProcessor {
         registry.accept(acesPipe);
     }
 
+    /**
+     * Compile every pass variant into the active pipeline cache.
+     *
+     * <p>Called from {@code UiShaderWarmup} after the resource reload installs
+     * the new shader cache. Without this the first kill effect compiles all
+     * seventeen variants in one frame — a multi-second freeze exactly when
+     * combat is busiest. The loading screen already blocks on shader work, so
+     * paying it there costs nothing perceptually.</p>
+     */
+    public static void warmupPipelines() {
+        ensureInit();
+        RenderPipeline[] pipelines = {
+                brightPipe, brightEdgePipe, blurHPipe, blurVPipe, compositePipe,
+                screenLightingPipe, distortionPipe, godRayPipe, volumetricGodRayPipe,
+                ssrtPipe, chromaticPipe, blackHolePipe, glowFlashPipe, shockwavePipe,
+                flashScreenPipe, afterimagePipe, acesPipe
+        };
+        long start = System.nanoTime();
+        int failed = 0;
+        for (RenderPipeline pipeline : pipelines) {
+            if (pipeline != null && RenderSystem.getCompiledPipelineNullable(pipeline) == null) {
+                failed++;
+            }
+        }
+        if (failed > 0) {
+            LOGGER.warn("[KillEffect] {} post pipeline(s) failed to compile during warmup", failed);
+        }
+        LOGGER.info("[KillEffect] Warmed up {} post pipelines in {} ms",
+                pipelines.length - failed, (System.nanoTime() - start) / 1_000_000L);
+    }
+
     // ════════════════════════════════════════════════════════════════
     //  Resource management
     // ════════════════════════════════════════════════════════════════
@@ -229,11 +280,21 @@ public final class KillEffectPostProcessor {
         if (sceneCopy.width != w || sceneCopy.height != h) sceneCopy.resize(w, h);
         if (history1.width != w || history1.height != h) history1.resize(w, h);
         if (history2.width != w || history2.height != h) history2.resize(w, h);
+
+        int bloomW = Math.max(1, (w + 1) / 2);
+        int bloomH = Math.max(1, (h + 1) / 2);
+        if (bloomA == null) bloomA = GeminiRenderTargets.colorTarget("KillBloomA", bloomW, bloomH, false);
+        if (bloomB == null) bloomB = GeminiRenderTargets.colorTarget("KillBloomB", bloomW, bloomH, false);
+        if (bloomA.width != bloomW || bloomA.height != bloomH) {
+            bloomA.resize(bloomW, bloomH);
+            bloomB.resize(bloomW, bloomH);
+        }
     }
 
     public static void destroy() {
         ping = null;  pong = null;  sceneCopy = null;
         history1 = null;  history2 = null;
+        bloomA = null;  bloomB = null;
         if (uniforms != null)  { uniforms.close();  uniforms = null; }
         brightPipe = brightEdgePipe = blurHPipe = blurVPipe = compositePipe = null;
         screenLightingPipe = distortionPipe = godRayPipe = volumetricGodRayPipe = null;
@@ -315,6 +376,12 @@ public final class KillEffectPostProcessor {
         }
     }
 
+    /** smoothstep(0,1,x) — zero-slope ease at both ends. */
+    private static float smoothstep01(float x) {
+        float t = Math.clamp(x, 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+
     // ════════════════════════════════════════════════════════════════
     //  Main entry point
     // ════════════════════════════════════════════════════════════════
@@ -367,6 +434,7 @@ public final class KillEffectPostProcessor {
 
         int fbW = mc.getWindow().getWidth();
         int fbH = mc.getWindow().getHeight();
+        if (fbW <= 0 || fbH <= 0) return;
         ensureTargets(fbW, fbH);
 
         // ── Camera & view-projection data ──────────────────────────
@@ -396,6 +464,10 @@ public final class KillEffectPostProcessor {
         float ndc1x = 0f, ndc1y = 0f, worldDist1 = 0f;
         float ndc2x = 0f, ndc2y = 0f;
         float bhRadiusUV = 0f;
+        // Cosine of the angle between the view direction and the direction to
+        // Center1: < 0 means the effect is behind the camera. Defaults to 1
+        // (no centre supplied — nothing to gate).
+        float centerFacing = 1f;
         // Accretion disk as projected on this frame: screen direction of the
         // disk normal, its foreshortening, and which side is the far one.
         float diskAxisX = 0f, diskAxisY = 1f, diskSquash = 0.235f, diskFarSide = 1f;
@@ -410,6 +482,9 @@ public final class KillEffectPostProcessor {
             float viewZ = rx * forward.x + ry * forward.y + rz * forward.z;
 
             worldDist1 = (float) Math.sqrt(rx*rx + ry*ry + rz*rz);
+            if (worldDist1 > 1e-3f) {
+                centerFacing = viewZ / worldDist1;
+            }
             if (viewZ > 0.05f) {
                 ndc1x = viewX / (viewZ * aspect * h);
                 ndc1y = viewY / (viewZ * h);
@@ -468,6 +543,41 @@ public final class KillEffectPostProcessor {
             }
         }
 
+        // ── Facing gate ─────────────────────────────────────────────
+        // Every screen-space pass in this chain is anchored to Center1 (or to
+        // the residual light, which sits within a block of it). Once the
+        // centre falls behind the camera the projection above has no valid
+        // NDC — it leaves (0,0), the middle of the frame — and the passes
+        // would paint the whole detonation in front of a player looking the
+        // other way. Gate the chain on the centre being in front of the view
+        // plane; the short ramp keeps a fast turn across it from popping.
+        float centerVis = centerFacing <= 0f
+                ? 0f
+                : smoothstep01(Math.min(centerFacing / 0.05f, 1f));
+        if (centerVis <= 0.001f) {
+            // Nothing in this chain may touch the frame. Keep the afterimage
+            // history current — but only in the one stage that reads it, or
+            // turning back mid-hypernova would replay a stale frame as a ghost.
+            // Other stages do not need this full-resolution copy at all.
+            if (bhStage == 8) {
+                CommandEncoder sync = RenderSystem.getDevice().createCommandEncoder();
+                sync.copyTextureToTexture(fb.getColorTexture(), history1.getColorTexture(),
+                        0, 0, 0, 0, 0, fbW, fbH);
+            }
+            return;
+        }
+
+        // Fade the whole chain with the centre crossing the view plane. The
+        // light-driven passes read their intensity from LightColor below, so
+        // they fade with it as well.
+        bloomStrength *= centerVis;
+        distortionStr *= centerVis;
+        godRayStr     *= centerVis;
+        chromaticStr  *= centerVis;
+        ssrIntensity  *= centerVis;
+        bhIntensity   *= centerVis;
+        chainFade     *= centerVis;
+
         // ── Light position in view space ────────────────────────────
         float lvX = 0f, lvY = 0f, lvZ = 0f, lvRadius = 1f;
         float lcR = 1f, lcG = 0.85f, lcB = 0.55f, lcI = 0f;
@@ -484,7 +594,7 @@ public final class KillEffectPostProcessor {
             lcR = lightColor[0];
             lcG = lightColor[1];
             lcB = lightColor[2];
-            lcI = lightColor[3];
+            lcI = lightColor[3] * centerVis;
         }
 
         // ── Depth texture availability ──────────────────────────────
@@ -500,8 +610,11 @@ public final class KillEffectPostProcessor {
             Std140Builder b = Std140Builder.intoBuffer(view.data());
             b.putVec4(fbW, fbH, bloomStrength, threshold);
             b.putVec4(time, frameIdx, 0f, 0f);
-            b.putVec4(ndc1x, ndc1y, worldDist1, 0f);
-            b.putVec4(ndc2x, ndc2y, 0f, 0f);
+            b.putVec4(ndc1x, ndc1y, worldDist1, centerVis);
+            // z = secondary-centre active flag: the god-ray pass must not
+            // treat the default (0,0) NDC as a real second centre and spend
+            // sixteen extra samples per pixel around the screen middle.
+            b.putVec4(ndc2x, ndc2y, center2World != null ? 1f : 0f, 0f);
             b.putVec4(distortionStr, godRayStr, chromaticStr, bloomRadius);
             b.putVec4(bhRadiusUV, (float)bhStage, bhProgress, bhIntensity);
             b.putVec4(fovRad, aspect, zNear, zFar);                    // CameraParams
@@ -522,32 +635,46 @@ public final class KillEffectPostProcessor {
         GpuTextureView sceneView  = sceneCopy.getColorTextureView();
         GpuTextureView pingView   = ping.getColorTextureView();
         GpuTextureView pongView   = pong.getColorTextureView();
-        GpuTextureView dummyBloom = pingView;
+        // Placeholder for passes whose shader does not read BloomSampler. The
+        // scene copy is never a render target, so binding it here cannot alias
+        // the pass's own destination (ping/pong).
+        GpuTextureView dummyBloom = sceneView;
 
         // ══════════════════════════════════════════════════════════
         //  Pass chain
         // ══════════════════════════════════════════════════════════
 
-        // ── Pass 1: Bright Extract ────────────────────────────────
-        if (hasDepth) {
-            runPassWithDepth(encoder, brightEdgePipe, sceneView, dummyBloom,
-                    depthView, pingView, "Kill BrightEdge");
+        // Bloom is a low-frequency effect, so extract and blur it at half
+        // resolution: the three most expensive bloom passes then touch a
+        // quarter of the pixels. The composite pass upsamples the result with
+        // the sampler's bilinear filter, which a blurred image does not notice.
+        GpuTextureView composited;
+        if (bloomStrength > 0.001f) {
+            GpuTextureView bloomAView = bloomA.getColorTextureView();
+            GpuTextureView bloomBView = bloomB.getColorTextureView();
+
+            // ── Pass 1: Bright Extract ────────────────────────────
+            if (hasDepth) {
+                runPassWithDepth(encoder, brightEdgePipe, sceneView, dummyBloom,
+                        depthView, bloomAView, "Kill BrightEdge");
+            } else {
+                runPass(encoder, brightPipe, sceneView, dummyBloom, bloomAView, "Kill Bright");
+            }
+
+            // ── Pass 2a: Blur H ───────────────────────────────────
+            runPass(encoder, blurHPipe, bloomAView, dummyBloom, bloomBView, "Kill BlurH");
+
+            // ── Pass 2b: Blur V ───────────────────────────────────
+            runPass(encoder, blurVPipe, bloomBView, dummyBloom, bloomAView, "Kill BlurV");
+
+            // ── Pass 3: Composite (scene + bloom) ─────────────────
+            runPass(encoder, compositePipe, sceneView, bloomAView, pongView, "Kill Composite");
+            composited = pongView;
         } else {
-            runPass(encoder, brightPipe, sceneView, dummyBloom, pingView, "Kill Bright");
+            // Bloom is off (fade-out stage): the scene copy already is the
+            // composited image, so four full-screen passes are skipped.
+            composited = sceneView;
         }
-        GpuTextureView bloomSrc = pingView;
-
-        // ── Pass 2a: Blur H ───────────────────────────────────────
-        runPass(encoder, blurHPipe, bloomSrc, dummyBloom, pongView, "Kill BlurH");
-        bloomSrc = pongView;
-
-        // ── Pass 2b: Blur V ───────────────────────────────────────
-        runPass(encoder, blurVPipe, bloomSrc, dummyBloom, pingView, "Kill BlurV");
-        GpuTextureView blurredBloom = pingView;
-
-        // ── Pass 3: Composite (scene + bloom) ─────────────────────
-        runPass(encoder, compositePipe, sceneView, blurredBloom, pongView, "Kill Composite");
-        GpuTextureView composited = pongView;
 
         // ── Pass 3b: Screen-Space Lighting ────────────────────────
         // Pseudo ray-traced residual light: active whenever the light
@@ -632,17 +759,17 @@ public final class KillEffectPostProcessor {
 
         // ── Pass 7e: Temporal Afterimage (stage 8) ───────────────
         if (bhStage == 8) {
-            GpuTextureView aiDest = (composited == pingView) ? pongView : pingView;
-            TextureTarget compositedTarget = (composited == pingView) ? ping : pong;
-            TextureTarget aiDestTarget = (composited == pingView) ? pong : ping;
-
+            // Ping-pong the history buffers: the pass reads last frame's
+            // result and writes the other buffer, so the full-resolution copy
+            // that used to update the history every frame is gone.
+            GpuTextureView aiDest = history2.getColorTextureView();
             runPass(encoder, afterimagePipe, composited,
                     history1.getColorTextureView(), aiDest, "Kill Afterimage");
             composited = aiDest;
 
-            encoder.copyTextureToTexture(
-                    aiDestTarget.getColorTexture(), history1.getColorTexture(),
-                    0, 0, 0, 0, 0, fbW, fbH);
+            TextureTarget swap = history1;
+            history1 = history2;
+            history2 = swap;
         }
 
         // ── Pass 8: ACES Tone Mapping → Main FB ──────────────────
