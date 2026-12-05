@@ -89,6 +89,15 @@ public final class VolumetricFog extends Module {
 
         float time = (System.nanoTime() - TIME_ORIGIN_NANOS) / 1_000_000_000f;
 
+        // The preset colour is a daylight look. Feeding it unchanged into the
+        // night frame paints a pale slab over a black world, and the slab ends
+        // on a hard line above the horizon — the "split" seen at midnight.
+        // Level#getSkyDarken is 0 at noon and 11 at midnight (it is derived from
+        // the dimension's sky light), which gives a cheap exposure for the fog.
+        // Keep a moonlit floor so the fog does not disappear after sunset.
+        float night = Math.clamp(mc.level.getSkyDarken() / 11f, 0f, 1f);
+        float ambient = Math.clamp(1f - 0.72f * night, 0.28f, 1f);
+
         VolumetricFogRenderer.render(event.poseStack(),
                 new VolumetricFogRenderer.Settings(
                         time,
@@ -107,6 +116,8 @@ public final class VolumetricFog extends Module {
                         fogColor.getColor(),
                         fogVolumes.enabled ? volumeCount.getValue() : 0,
                         volumeSize.getValue(),
+                        volumeOpacity.getValue(),
+                        ambient
                 ));
     }
 

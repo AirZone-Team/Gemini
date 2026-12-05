@@ -127,6 +127,8 @@ public final class VolumetricFogRenderer {
             int fogColor,
             int volumeCount,
             float volumeSize,
+            float volumeOpacity,
+            float ambient
     ) {}
 
     /** One volume's draw range in the shared vertex buffer. */
@@ -220,11 +222,28 @@ public final class VolumetricFogRenderer {
             }
 
             float[] rgb = rgb(settings.fogColor());
+            // The module colour is a daylight look; the world may be at night,
+            // in rain or inside a dark biome. The vanilla fog colour already
+            // carries that exposure, so scale the preset by it instead of
+            // painting a bright slab over a dark frame.
+            float ambient = Math.clamp(settings.ambient(), 0.05f, 1.5f);
+            rgb[0] *= ambient;
+            rgb[1] *= ambient;
+            rgb[2] *= ambient;
             float zeroToOne = RenderSystem.getDevice().getDeviceInfo().isZZeroToOne() ? 1f : 0f;
             float farPlane = farPlane();
 
             // ── Write one uniform block per volume ─────────────────
+            // The atmosphere is a finite box around the player. With the default
+            // 20% edge fade its last few samples still carry visible density and
+            // the volume ends on a bright shell, which reads as a hard horizontal
+            // band over the horizon (very obvious at night). Give the atmosphere a
+            // long fade so the density reaches zero well before the box face; the
+            // drifting volumes keep the configured edge because they are small and
+            // need to stay compact.
+            float atmosphereFade = Math.min(settings.boundaryStart(), 0.5f);
             writeUniform(0, settings, camPos, 0f, 0f, 0f,
+                    radius, halfHeight, radius, 1f, zeroToOne, farPlane, rgb, atmosphereFade);
 
             for (int i = 0; i < volumeCount; i++) {
                 FogVolume volume = fogVolumes[fogOrder[i]];
@@ -239,6 +258,8 @@ public final class VolumetricFogRenderer {
                 float opacity = settings.volumeOpacity() * volume.opacity * boundary;
 
                 writeUniform(i + 1, settings, camPos, cx, cy, cz,
+                        volume.sx, volume.sy, volume.sz, opacity, zeroToOne, farPlane, rgb,
+                        settings.boundaryStart());
             }
 
             GpuBufferSlice transforms = RenderSystem.getDynamicUniforms().writeTransform(
@@ -275,11 +296,17 @@ public final class VolumetricFogRenderer {
                                      float cx, float cy, float cz,
                                      float sx, float sy, float sz,
                                      float opacity, float zeroToOne, float farPlane,
+                                     float[] rgb, float fadeStart) {
         try (GpuBufferSlice.MappedView view = uniform(slot).map(false, true)) {
             Std140Builder.intoBuffer(view.data())
                     .putVec4(settings.time(), 0.05f, farPlane, zeroToOne)
                     .putVec4(camPos.x, camPos.y, camPos.z, 0f)
                     .putVec4(cx, cy, cz, 0f)
+                    // w = radial position where the density starts to fade. A
+                    // per-volume value instead of one global edge setting: the
+                    // atmosphere needs a long fade, the small drifting volumes
+                    // do not.
+                    .putVec4(sx, sy, sz, fadeStart)
                     .putVec4(settings.density(), settings.heightFalloff(),
                             settings.heightOffset(), settings.visibility())
                     .putVec4(settings.noiseScale(), 0.85f, 0.45f, settings.windSpeed())
