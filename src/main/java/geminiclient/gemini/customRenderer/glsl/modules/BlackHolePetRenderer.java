@@ -165,7 +165,8 @@ public final class BlackHolePetRenderer {
             .withFragmentShader(getIdentifier("core/black_hole_post"))
             .withBindGroupLayout(GeminiRenderPipelines.uniformAndSamplers(
                     "BHPostUniforms", "SceneSampler"))
-            .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
+            // Full-screen replacement: the shader writes alpha 1.0, so no blend.
+            .withColorTargetState(ColorTargetState.DEFAULT)
             .withCull(false)
             .build();
 

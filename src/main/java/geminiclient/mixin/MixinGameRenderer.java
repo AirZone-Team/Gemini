@@ -3,6 +3,7 @@ package geminiclient.mixin;
 import geminiclient.gemini.Gemini;
 import geminiclient.gemini.customRenderer.glsl.CustomFontRenderer;
 import geminiclient.gemini.customRenderer.glsl.CustomRendererRegistry;
+import geminiclient.gemini.customRenderer.glsl.LoaderShaderPreload;
 import geminiclient.gemini.customRenderer.glsl.modules.KillEffectInstance;
 import geminiclient.gemini.customRenderer.glsl.modules.KillEffectPostProcessor;
 import geminiclient.gemini.customRenderer.glsl.modules.ThaumaturgyEffectInstance;
@@ -21,6 +22,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.state.GameRenderState;
 import net.minecraft.client.renderer.state.gui.GuiRenderState;
+import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.world.entity.LivingEntity;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -37,6 +39,21 @@ public class MixinGameRenderer {
 
     @Shadow @Final
     private GameRenderState gameRenderState;
+
+    /**
+     * 启动加载画面的 SDF 管线预编译。原版 {@code preloadUiShader} 只把
+     * {@code vanillaPackResources} 当作着色器源，看不见 {@code assets/gemini/shaders/**}，
+     * 导致 {@code sdf_loader_star} / {@code sdf_loader_ring} 在首轮资源重载前编不出来，
+     * 加载动画只能退回 CPU 网格。{@link LoaderShaderPreload#install} 接管兜底缓存
+     * （原版源 + classpath 上的 gemini 着色器）并提前编译这两条管线；安装成功才取消
+     * 原版逻辑，失败则原样放行，行为与之前一致。
+     */
+    @Inject(method = "preloadUiShader", at = @At("HEAD"), cancellable = true)
+    private static void gemini$preloadLoaderSdfShaders(ResourceManager resourceManager, CallbackInfo ci) {
+        if (LoaderShaderPreload.install(resourceManager)) {
+            ci.cancel();
+        }
+    }
 
     /**
      * Real-time frame update: fires once per rendered frame, regardless of the

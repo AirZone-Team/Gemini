@@ -218,7 +218,9 @@ public final class I18n {
         pair("Trail", "轨迹", "Trail");
         pair("Trajectories", "弹道预测", "Trajectories");
         pair("Velocity", "反击退", "Velocity");
+        pair("VolumetricFog", "体积雾", "VolumetricFog");
         pair("WaterMark", "水印", "WaterMark");
+        pair("WetGround", "湿地面反射", "WetGround");
 
         // ── 配置项 ──
         pair("Accent", "强调色", "Accent");
@@ -311,6 +313,7 @@ public final class I18n {
         pair("EasingCurve", "缓动曲线", "EasingCurve");
         pair("Echo Spacing", "回声间隔", "Echo Spacing");
         pair("Echoes", "回声层", "Echoes");
+        pair("Edge Fade", "边缘淡出", "Edge Fade");
         pair("Edge Glow", "边缘发光", "Edge Glow");
         pair("Eggs & Snowballs", "鸡蛋与雪球", "Eggs & Snowballs");
         pair("Ender Pearls", "末影珍珠", "Ender Pearls");
@@ -334,6 +337,8 @@ public final class I18n {
         pair("Font", "字体", "Font");
         pair("Font Color", "字体颜色", "Font Color");
         pair("FoodMode", "食物模式", "FoodMode");
+        pair("Fog Color", "雾颜色", "Fog Color");
+        pair("Fog Volumes", "雾体积", "Fog Volumes");
         pair("Ghost Color", "幻影颜色", "Ghost Color");
         pair("Glow", "发光", "Glow");
         pair("Grid", "网格", "Grid");
@@ -356,6 +361,7 @@ public final class I18n {
         pair("Heavy Threshold", "重落阈值", "Heavy Threshold");
         pair("Height", "高度", "Height");
         pair("Height Offset", "高度偏移", "Height Offset");
+        pair("Height Falloff", "高度衰减", "Height Falloff");
         pair("Hexagon Color", "六边形颜色", "Hexagon Color");
         pair("Hexagons", "六边形", "Hexagons");
         pair("Hue Range", "色相范围", "Hue Range");
@@ -452,6 +458,9 @@ public final class I18n {
         pair("MovementReaction", "移动反应", "MovementReaction");
         pair("NoCoolDown", "无冷却", "NoCoolDown");
         pair("NoRenderModules", "不渲染模块", "NoRenderModules");
+        pair("Near Haze", "近景薄雾", "Near Haze");
+        pair("Noise Scale", "噪声缩放", "Noise Scale");
+        pair("Noise Strength", "噪声强度", "Noise Strength");
         pair("NoiseSmoothness", "噪点平滑", "NoiseSmoothness");
         pair("Offhand", "副手", "Offhand");
         pair("Only Hidden", "仅隐藏", "Only Hidden");
@@ -564,7 +573,9 @@ public final class I18n {
         pair("SilentRotate", "静默旋转", "SilentRotate");
         pair("Size", "大小", "Size");
         pair("Size Variation", "大小变化", "Size Variation");
+        pair("Sky Fog", "天空雾", "Sky Fog");
         pair("Sky Mix", "天空混合", "Sky Mix");
+        pair("Steps", "步数", "Steps");
         pair("Slash Style", "斩击样式", "Slash Style");
         pair("Slot 1", "槽位1", "Slot 1");
         pair("Slot 2", "槽位2", "Slot 2");
@@ -654,6 +665,7 @@ public final class I18n {
         pair("Width", "宽度", "Width");
         pair("Wind", "风", "Wind");
         pair("Wind Direction", "风向", "Wind Direction");
+        pair("Wind Speed", "风速", "Wind Speed");
 
         // ── BlockESP 方块 ──
         pair("diamond ore", "钻石矿石", "diamond ore");
@@ -714,6 +726,25 @@ public final class I18n {
         pair("Ice", "寒冰", "Ice");
         pair("Spectrum", "光谱", "Spectrum");
 
+        // ── WetGround 湿地面反射 ──
+        pair("Reflections", "地面反射", "Reflections");
+        pair("Reflection Strength", "反射强度", "Reflection Strength");
+        pair("Reflection Tint", "反射色调", "Reflection Tint");
+        pair("Sky Reflection", "天空反射", "Sky Reflection");
+        pair("Wetness", "湿润度", "Wetness");
+        pair("Wet Darkening", "湿润变暗", "Wet Darkening");
+        pair("Wet After Rain", "雨后湿润", "Wet After Rain");
+        pair("Drying Speed", "干燥速度", "Drying Speed");
+        pair("Puddle Amount", "水洼数量", "Puddle Amount");
+        pair("Puddle Scale", "水洼尺度", "Puddle Scale");
+        pair("Ripple Strength", "涟漪强度", "Ripple Strength");
+        pair("Rain Ripples", "雨滴涟漪", "Rain Ripples");
+        pair("Ripple Scale", "涟漪尺度", "Ripple Scale");
+        pair("Footstep Ripples", "脚步涟漪", "Footstep Ripples");
+        pair("Splash Strength", "水花强度", "Splash Strength");
+        pair("Max Distance", "最大距离", "Max Distance");
+        pair("Resolution", "反射分辨率", "Resolution");
+
         // ── ListValue 选项 ──
         pair("2D", "2D", "2D");
         pair("3D", "3D", "3D");
@@ -763,6 +794,17 @@ public final class I18n {
         pair("Crossbow", "弩", "Crossbow");
         pair("Current", "当前", "Current");
         pair("Custom", "自定义", "Custom");
+        pair("Misty Morning", "晨雾", "Misty Morning");
+        pair("Dense Fog", "浓雾", "Dense Fog");
+        pair("Swamp", "沼泽", "Swamp");
+        pair("Ash Storm", "灰烬风暴", "Ash Storm");
+        pair("Rainy Street", "雨夜街道", "Rainy Street");
+        pair("Downpour", "倾盆大雨", "Downpour");
+        pair("Puddle", "水洼", "Puddle");
+        pair("Mirror", "镜面", "Mirror");
+        pair("Full", "完整", "Full");
+        pair("Half", "半分辨率", "Half");
+        pair("Quarter", "四分之一", "Quarter");
         pair("Direct", "直接", "Direct");
         pair("Distance", "距离", "Distance");
         pair("Dream Garden", "梦幻花园", "Dream Garden");
@@ -839,6 +881,12 @@ public final class I18n {
         pair("Upper", "大写", "Upper");
         pair("Warm Festival", "温暖节日", "Warm Festival");
         pair("Vertical", "垂直", "Vertical");
+        pair("Visibility", "可视距离", "Visibility");
+        pair("Volume Count", "体积数量", "Volume Count");
+        pair("Volume Height", "体积高度", "Volume Height");
+        pair("Volume Opacity", "体积不透明度", "Volume Opacity");
+        pair("Volume Radius", "体积半径", "Volume Radius");
+        pair("Volume Size", "体积大小", "Volume Size");
         pair("Void", "虚空", "Void");
         pair("Water Bucket", "水桶", "Water Bucket");
         pair("Wireframe", "线框", "Wireframe");
@@ -896,6 +944,7 @@ public final class I18n {
         pair("Plays a cinematic effect on every kill", "每次击杀播放电影级特效（极超新星/地狱之手/奇术打击）", "Plays a cinematic effect on every kill");
         pair("Makes held items glow along their edges", "让手持物品的边缘发光", "Makes held items glow along their edges");
         pair("A black hole that rides your shoulder", "停在你肩上的黑洞宠物", "A black hole that rides your shoulder");
+        pair("Reflective wet ground with rain ripples", "雨天湿地面反射与涟漪", "Reflective wet ground with rain ripples");
 
         // ── 通知 ──
         pair("Module", "模块", "Module");

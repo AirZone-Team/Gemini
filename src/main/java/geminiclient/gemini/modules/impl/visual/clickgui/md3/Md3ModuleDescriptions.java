@@ -23,7 +23,8 @@ public final class Md3ModuleDescriptions {
             Map.entry("TargetDisplay", "Shows information about your target"),
             Map.entry("Notification", "Shows module toggle notifications"),
             Map.entry("SweepingAttackVFX", "Custom sweep attack visual effects"),
-            Map.entry("BlackHolePet", "A black hole that rides your shoulder")
+            Map.entry("BlackHolePet", "A black hole that rides your shoulder"),
+            Map.entry("WetGround", "Reflective wet ground with rain ripples")
     );
 
     public static String get(String moduleName) {

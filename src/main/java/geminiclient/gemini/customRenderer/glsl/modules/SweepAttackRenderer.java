@@ -168,7 +168,9 @@ public final class SweepAttackRenderer {
             .withFragmentShader(getIdentifier("core/sweep_post"))
             .withBindGroupLayout(GeminiRenderPipelines.uniformAndSamplers(
                     "SweepPostUniforms", "SceneSampler"))
-            .withColorTargetState(TRANSLUCENT_BLEND)
+            // Full-screen replacement: the shader writes alpha 1.0, so blending
+            // would only add a destination read for nothing.
+            .withColorTargetState(ColorTargetState.DEFAULT)
             .withCull(false)
             .build();
 

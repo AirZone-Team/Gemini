@@ -128,8 +128,10 @@ public final class GhostAfterImageRenderer {
                     .setUv(1f, 0f).setColor(rgba);
         }
 
-        MeshData mesh = buf.buildOrThrow();
-        if (mesh.drawState().vertexCount() == 0) { mesh.close(); return; }
+        // buildOrThrow() would throw before this guard could run; build() returns
+        // null when every ghost faded out, which is a normal frame here.
+        MeshData mesh = buf.build();
+        if (mesh == null) return;
 
         drawMesh(mesh, System.currentTimeMillis() / 1000f);
     }

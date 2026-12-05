@@ -24,11 +24,12 @@
 //    AFTERIMAGE           — Temporal motion trail blending
 //    ACES                 — ACES filmic tone mapping (Narkowicz 2015 fit)
 //
-//  Uniforms (PostUniforms, std140, 160 bytes = 10 × vec4):
+//  Uniforms (PostUniforms, std140, 176 bytes = 11 × vec4):
 //    vec4 Params:       x=fbWidth, y=fbHeight, z=bloomStrength, w=threshold
 //    vec4 TimePack:     x=time(sec), y=frameIndex, zw=unused
-//    vec4 Center1:      xy=effect center NDC (-1..1), z=worldDist, w=unused
-//    vec4 Center2:      xy=secondary center NDC, zw=unused
+//    vec4 Center1:      xy=effect center NDC (-1..1), z=worldDist,
+//                       w=center visibility (0 = behind the camera, 1 = in front)
+//    vec4 Center2:      xy=secondary center NDC, z=active flag, w=unused
 //    vec4 PassParams:   x=distortionStrength, y=godRayStrength,
 //                       z=chromaticStrength, w=bloomRadius
 //    vec4 BHParams:     x=bhRadiusUV, y=stage, z=progress, w=intensity
@@ -49,8 +50,8 @@ uniform sampler2D BloomSampler;
 layout(std140) uniform PostUniforms {
     vec4 Params;        // xy=fbRes, z=bloomStrength, w=threshold    [0..15]
     vec4 TimePack;      // x=time(sec), y=frameIndex                  [16..31]
-    vec4 Center1;       // xy=effectCenter1 NDC                       [32..47]
-    vec4 Center2;       // xy=effectCenter2 NDC                       [48..63]
+    vec4 Center1;       // xy=NDC, z=worldDist, w=visibility          [32..47]
+    vec4 Center2;       // xy=NDC, z=active flag                       [48..63]
     vec4 PassParams;    // x=distort, y=godRay, z=chromatic, w=bloomRad [64..79]
     vec4 BHParams;      // x=bhRadiusUV, y=stage, z=progress, w=intensity [80..95]
     vec4 CameraParams;  // x=FOV(rad), y=aspect, z=near, w=far        [96..111]
@@ -194,8 +195,12 @@ void main() {
 
 // ══════════════════════════════════════════════════════════════════
 //  Pass 2a: Horizontal Gaussian Blur (separable, linear-sampled)
-//  In:  SceneSampler (previous pass output)
+//  In:  SceneSampler (previous pass output, half resolution)
 //  Out: fragColor (horizontally blurred)
+//
+//  Resolution-agnostic: the texel size comes from the bound texture, and
+//  the pixel radius is scaled to it, so the processor may render the bloom
+//  chain at half resolution without changing the screen-space blur width.
 // ══════════════════════════════════════════════════════════════════
 
 #ifdef BLUR_H
@@ -203,22 +208,34 @@ void main() {
 [shader("fragment")]
 
 void main() {
-    vec2 texelSize = vec2(1.0 / Params.x, 0.0);   // horizontal only
+    // The bloom chain runs at half resolution; derive the source texel size
+    // and scale the radius with it so the blur still covers the same
+    // screen-space distance as it would at full resolution.
+    ivec2 srcSize = textureSize(SceneSampler, 0);
+    vec2 texelSize = vec2(1.0 / float(srcSize.x), 0.0);   // horizontal only
+    float resScale = float(srcSize.x) / Params.x;
     float radius = PassParams.w * 0.5;              // bloom radius in pixels
-    float sigma = max(radius, 0.5);
+    float sigma = max(radius * resScale, 0.5);
 
-    vec3 color = vec3(0.0);
-    float weightSum = 0.0;
+    // Keep the original tap footprint in screen space: a half-resolution
+    // target needs half as many taps to cover the same UV distance.
+    int taps = int(clamp(ceil(radius * 3.0), 3.0, 8.0));
+    taps = max(1, int(float(taps) * resScale + 0.5));
 
-    // 9-tap gaussian (radius=4px → sigma≈1.7): [-4σ, +4σ]
-    int taps = int(ceil(sigma * 3.0));
-    taps = clamp(taps, 3, 8);
+    // w_i = exp(-i^2 / (2 sigma^2)). Step the ratio between taps instead of
+    // calling exp() once per tap.
+    float ratio = exp(-1.0 / (2.0 * sigma * sigma));
+    float ratioStep = ratio * ratio;
 
-    for (int i = -8; i <= 8; i++) {
-        if (abs(i) > taps) continue;
-        float w = exp(-float(i * i) / (2.0 * sigma * sigma));
-        color += texture(SceneSampler, vUv + texelSize * float(i)).rgb * w;
-        weightSum += w;
+    vec3 color = texture(SceneSampler, vUv).rgb;
+    float weightSum = 1.0;
+    float w = 1.0;
+    for (int i = 1; i <= taps; i++) {
+        w *= ratio;
+        ratio *= ratioStep;
+        color += (texture(SceneSampler, vUv + texelSize * float(i)).rgb
+                + texture(SceneSampler, vUv - texelSize * float(i)).rgb) * w;
+        weightSum += 2.0 * w;
     }
     fragColor = vec4(color / weightSum, 1.0);
 }
@@ -236,21 +253,28 @@ void main() {
 [shader("fragment")]
 
 void main() {
-    vec2 texelSize = vec2(0.0, 1.0 / Params.y);   // vertical only
+    // Same half-resolution-aware setup as BLUR_H (see above).
+    ivec2 srcSize = textureSize(SceneSampler, 0);
+    vec2 texelSize = vec2(0.0, 1.0 / float(srcSize.y));   // vertical only
+    float resScale = float(srcSize.y) / Params.y;
     float radius = PassParams.w * 0.5;
-    float sigma = max(radius, 0.5);
+    float sigma = max(radius * resScale, 0.5);
 
-    vec3 color = vec3(0.0);
-    float weightSum = 0.0;
+    int taps = int(clamp(ceil(radius * 3.0), 3.0, 8.0));
+    taps = max(1, int(float(taps) * resScale + 0.5));
 
-    int taps = int(ceil(sigma * 3.0));
-    taps = clamp(taps, 3, 8);
+    float ratio = exp(-1.0 / (2.0 * sigma * sigma));
+    float ratioStep = ratio * ratio;
 
-    for (int i = -8; i <= 8; i++) {
-        if (abs(i) > taps) continue;
-        float w = exp(-float(i * i) / (2.0 * sigma * sigma));
-        color += texture(SceneSampler, vUv + texelSize * float(i)).rgb * w;
-        weightSum += w;
+    vec3 color = texture(SceneSampler, vUv).rgb;
+    float weightSum = 1.0;
+    float w = 1.0;
+    for (int i = 1; i <= taps; i++) {
+        w *= ratio;
+        ratio *= ratioStep;
+        color += (texture(SceneSampler, vUv + texelSize * float(i)).rgb
+                + texture(SceneSampler, vUv - texelSize * float(i)).rgb) * w;
+        weightSum += 2.0 * w;
     }
     fragColor = vec4(color / weightSum, 1.0);
 }
@@ -341,30 +365,39 @@ void main() {
     vec2 dir1 = toCenter1 / max(dist1, 0.001);
     float decay1 = exp(-dist1 * 1.5);
 
+    // w_i = exp(-3 (i + 0.5) / samples): step the ratio between samples
+    // instead of calling exp() once per tap.
+    float weight = exp(-1.5 / float(samples));
+    float weightStep = exp(-3.0 / float(samples));
     for (int i = 0; i < samples; i++) {
         float t = (float(i) + 0.5) / float(samples);
         vec2 suv = vUv + dir1 * t * dist1;
-        float w = exp(-t * 3.0);              // attenuation along ray
-        rays += texture(SceneSampler, suv).rgb * w;
-        weightSum += w;
+        rays += texture(SceneSampler, suv).rgb * weight;
+        weightSum += weight;
+        weight *= weightStep;
     }
     rays /= max(weightSum, 0.001);
     rays *= decay1 * strength;
 
-    // God rays from center2 (secondary effect center)
-    vec2 toCenter2 = center2 - vUv;
-    float dist2 = length(toCenter2);
-    if (dist2 < 2.0 && strength > 0.01) {
+    // God rays from center2 (secondary effect center). The processor only
+    // sets Center2.z when it actually supplies a secondary world position;
+    // otherwise the default (0,0) NDC would be treated as a real centre and
+    // this loop would spend sixteen samples per pixel around the screen middle.
+    if (Center2.z > 0.5 && strength > 0.01) {
+        vec2 toCenter2 = center2 - vUv;
+        float dist2 = length(toCenter2);
         vec2 dir2 = toCenter2 / max(dist2, 0.001);
         float decay2 = exp(-dist2 * 2.0);
         vec3 rays2 = vec3(0.0);
         float ws2 = 0.0;
+        float weight2 = exp(-1.5 / 16.0);
+        float weightStep2 = exp(-3.0 / 16.0);
         for (int i = 0; i < 16; i++) {
             float t = (float(i) + 0.5) / 16.0;
             vec2 suv = vUv + dir2 * t * dist2;
-            float w = exp(-t * 3.0);
-            rays2 += texture(SceneSampler, suv).rgb * w;
-            ws2 += w;
+            rays2 += texture(SceneSampler, suv).rgb * weight2;
+            ws2 += weight2;
+            weight2 *= weightStep2;
         }
         rays2 /= max(ws2, 0.001);
         rays += rays2 * decay2 * strength * 0.6;
@@ -1585,6 +1618,10 @@ void main() {
     // strongest at detonation, quadratic decay as the explosion settles.
     float strength = 1.0 - BHParams.z;
     strength *= strength;
+    // Fade with the effect centre crossing behind the camera. The trail is
+    // the one pass without an intensity uniform, and it must not keep
+    // ghosting the explosion over a player who has turned away from it.
+    strength *= clamp(Center1.w, 0.0, 1.0);
     if (strength < 0.01) {
         fragColor = vec4(current, 1.0);
         return;

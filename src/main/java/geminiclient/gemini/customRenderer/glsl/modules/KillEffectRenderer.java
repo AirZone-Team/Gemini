@@ -427,7 +427,13 @@ public final class KillEffectRenderer {
             }
         }
 
-        GeminiTesselator.draw(MAGIC_TYPE, buf.buildOrThrow());
+        // The tail of the swallow can leave every plane under the per-quad alpha
+        // floor at once — the sigil is the last to go and its own fade is squared
+        // — so an empty builder here is the effect finishing, not an error.
+        MeshData mesh = buf.build();
+        if (mesh != null) {
+            GeminiTesselator.draw(MAGIC_TYPE, mesh);
+        }
     }
 
     // ── Swallow schedule ───────────────────────────────────────────
