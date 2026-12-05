@@ -320,20 +320,6 @@ public final class WetGroundRenderer {
         float fogR = fogColor != null ? fogColor.x : 0.55f;
         float fogG = fogColor != null ? fogColor.y : 0.62f;
         float fogB = fogColor != null ? fogColor.z : 0.72f;
-
-        // The fog colour is a sky colour, not a radiance. Used at face value it
-        // paints the same pale sky reflection on the water at midnight as at
-        // noon: a flat bright sheet with a hard lower edge, exactly the "split"
-        // in the night frame. The camera fog colour is not time-modulated, so
-        // expose it here the same way the volumetric fog does. Only the sky
-        // fallback and the sheen use it — a real screen-space hit already
-        // samples the night-lit scene.
-        float night = Math.clamp(mc.level.getSkyDarken() / 11f, 0f, 1f);
-        float exposure = Math.clamp(1f - 0.72f * night, 0.28f, 1f);
-        fogR *= exposure;
-        fogG *= exposure;
-        fogB *= exposure;
-
         float[] tint = rgb(settings.tintColor());
 
         float time = (now - TIME_ORIGIN_NANOS) / 1_000_000_000f;

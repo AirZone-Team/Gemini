@@ -21,7 +21,7 @@
 //    vec4 Params:        time(sec), near, far, zeroToOne
 //    vec4 CameraPos:     xyz=camera world position, w=unused
 //    vec4 VolumeCenter:  xyz=box centre in camera-relative space, w=unused
-//    vec4 VolumeExtents: xyz=box half extents, w=radial fade start (0..1)
+//    vec4 VolumeExtents: xyz=box half extents, w=unused
 //    vec4 FogParams:     density, heightFalloff, baseHeightOffset, visibility
 //    vec4 NoiseParams:   noiseScale, windDirX, windDirZ, windSpeed
 //    vec4 ColorParams:   fogR, fogG, fogB, opacity
@@ -56,6 +56,12 @@ in vec3 vRelPos;
 out vec4 fragColor;
 
 // ── Hash / value noise ────────────────────────────────────────────
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
 
 float hash31(vec3 p3) {
     p3 = fract(p3 * 0.1031);
@@ -128,40 +134,20 @@ void main() {
     }
     vec3 rayDir = vRelPos / boxDist;
 
-    // The depth sample belongs to this pixel, so build its UV from the pixel
-    // itself. Re-projecting vRelPos through ProjMat * ModelViewMat only agrees
-    // with the rasterised pixel while the two matrices are the exact pair the
-    // level was drawn with; view bob, a changed projection or a clipped box
-    // face makes them disagree, and the depth lookup then reads a different
-    // part of the screen. The clamp keeps the sample off the border texels,
-    // whose repeated depth would stretch the fog into a band.
-    vec2 depthSize = vec2(textureSize(DepthSampler, 0));
-    vec2 screenUv = gl_FragCoord.xy / max(depthSize, vec2(1.0));
-    screenUv = clamp(screenUv, vec2(0.5) / max(depthSize, vec2(1.0)),
-                     1.0 - vec2(0.5) / max(depthSize, vec2(1.0)));
+    // Rebuild the screen UV from the same matrices the rasteriser used.  Doing
+    // it per fragment avoids near-plane sign issues for box corners behind the
+    // camera.
+    vec4 clip = ProjMat * ModelViewMat * vec4(vRelPos, 1.0);
+    if (clip.w <= 0.0001) {
+        discard;
+    }
+    vec2 screenUv = clip.xy / clip.w * 0.5 + 0.5;
 
     float nearPlane = Params.y;
     float farPlane = Params.z;
     float depth = clamp(texture(DepthSampler, screenUv).r, 0.0, 1.0);
     bool isSky = depth <= 0.000001;
-
-    // linearDepth() is the view-space Z of the scene, while the march below
-    // runs along the view ray in Euclidean distance. On a wide frame the two
-    // differ by up to ~25% at the screen edge; feeding Z into the segment
-    // length ended the volume short of the terrain there, so the fog visibly
-    // peeled away from the ground and from silhouettes towards the frame
-    // border. Convert Z to the true ray distance with the projection scale.
-    vec2 ndc = screenUv * 2.0 - 1.0;
-    float projY = max(abs(ProjMat[1][1]), 1e-4);
-    float projX = max(abs(ProjMat[0][0]), 1e-4);
-    float tanHalf = 1.0 / projY;
-    float aspect = projY / projX;
-    float rayScale = length(vec3(ndc.x * aspect * tanHalf, ndc.y * tanHalf, 1.0));
-
-    float sceneDist = farPlane;
-    if (!isSky) {
-        sceneDist = min(linearDepth(depth, nearPlane, farPlane, Params.w) * rayScale, farPlane);
-    }
+    float sceneDist = isSky ? farPlane : linearDepth(depth, nearPlane, farPlane, Params.w);
 
     // ── Ray / box segment ────────────────────────────────────────
     // The camera is at the origin of this space, so the segment is the
@@ -195,26 +181,12 @@ void main() {
     vec3 windOffset = vec3(NoiseParams.y, 0.045, NoiseParams.z)
                     * (Params.x * NoiseParams.w);
 
-    // Density is per block. The old 4x factor made the "Visibility" slider a
-    // quarter of its label: at density 0.9 / visibility 48 the scene died at
-    // roughly 12 blocks, so everything past the middle distance collapsed
-    // into one flat colour and the far transition had no gradient left to
-    // show. At 2x the label is close to the truth and the fade to the horizon
-    // keeps its depth ordering.
     float visibility = max(FogParams.w, 1.0);
-    float baseSigma = FogParams.x * 2.0 / visibility;
+    float baseSigma = FogParams.x * 4.0 / visibility;
 
     int steps = int(clamp(MiscParams.x, 4.0, 48.0));
     float stepSize = segment / float(steps);
-
-    // Ordered dither instead of a white-noise hash. The old jitter folded the
-    // frame time into a per-pixel hash, so the sample offsets re-rolled every
-    // frame: on flat ground that read as flickering grain and blocky
-    // segmentation, not as banding removal. Interleaved gradient noise is
-    // stable in screen space, so it still breaks up the step lattice without
-    // sparkling.
-    vec2 pixelPos = screenUv * vec2(textureSize(DepthSampler, 0));
-    float jitter = fract(52.9829189 * fract(dot(pixelPos, vec2(0.06711056, 0.00583715))));
+    float jitter = hash21(screenUv * 4096.0 + vec2(Params.x * 61.7, Params.x * 17.3));
 
     float transmittance = 1.0;
     vec3 accumulated = vec3(0.0);
@@ -235,24 +207,13 @@ void main() {
         // Ellipsoidal falloff inside the box: the mesh is a real 3D box, but
         // the density dies out on an ellipsoid surface, so the visible volume
         // is a soft cloud rather than a translucent cube.
-        //
-        // The fade start comes per volume (VolumeExtents.w). The atmosphere box
-        // is finite and surrounds the camera; with a short fade its last
-        // samples still carry density, so the fog ends on a bright shell at the
-        // box boundary. Seen from inside, that shell is a hard horizontal band
-        // over the horizon — the "split" in the night screenshot. The
-        // atmosphere therefore fades over most of its radius, while the small
-        // drifting volumes keep the configured edge and stay compact.
         vec3 local = (sampleRel - VolumeCenter.xyz) / extents;
         float radial = length(local);
-        float fadeStart = VolumeExtents.w > 0.001 ? VolumeExtents.w : MiscParams.w;
-        float boundary = 1.0 - smoothstep(clamp(fadeStart, 0.05, 0.98), 1.0, radial);
+        float boundary = 1.0 - smoothstep(MiscParams.w, 1.0, radial);
 
         // The camera sits in the main atmospheric volume, so the first few
-        // blocks are denser than the bulk. The boost is kept short-range: a
-        // strong tail here lifted the whole mid field and flattened the
-        // distance ramp the scene needs to read as depth.
-        float nearBoost = 1.0 + MiscParams.z * 1.8 * exp(-t * 0.5);
+        // blocks are denser than the bulk.
+        float nearBoost = 1.0 + MiscParams.z * 3.0 * exp(-t * 0.35);
 
         float sigma = baseSigma * shape * heightFactor * nearBoost * boundary;
         float stepTransmittance = exp(-sigma * stepSize);
