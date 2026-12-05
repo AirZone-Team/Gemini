@@ -127,9 +127,16 @@ float wgSampleLinearDepth(vec2 uv) {
 // depth fetch less than the usual four-tap central difference. The ground is
 // made of flat block faces, so the cheaper gradient does not lose anything
 // that matters here.
+//
+// The function returns a confidence instead of a boolean. Rejecting a pixel
+// outright at a depth discontinuity cut a hard hole into the water film along
+// every silhouette and every slab edge, which is what made the ground look
+// segmented into block-aligned patches. Now the surface weight fades out over
+// a few depth units, so the film stays continuous and only its strength drops
+// next to an edge.
 
-bool wgWorldNormal(vec2 uv, vec3 worldPos, float linearZ, out vec3 normal) {
-    normal = vec3(0.0, 0.0, -1.0);
+float wgWorldNormal(vec2 uv, vec3 worldPos, float linearZ, out vec3 normal) {
+    normal = vec3(0.0, 1.0, 0.0);
 
     // Params.xy are the reduced-resolution pass size. One pass texel covers two
     // full-resolution pixels, so this matches the two-pixel gradient the
@@ -139,7 +146,7 @@ bool wgWorldNormal(vec2 uv, vec3 worldPos, float linearZ, out vec3 normal) {
     vec2 uvU = uv + vec2(0.0, texel.y);
 
     if (uvR.x > 1.0 || uvU.y > 1.0) {
-        return false;
+        return 0.0;
     }
 
     float zR = wgSampleLinearDepth(uvR);
@@ -150,14 +157,13 @@ bool wgWorldNormal(vec2 uv, vec3 worldPos, float linearZ, out vec3 normal) {
     // because a floor seen at a grazing angle has a genuinely large depth
     // gradient between neighbouring pixels.
     float tolerance = max(0.75, linearZ * 0.12);
-    if (abs(zR - linearZ) > tolerance || abs(zU - linearZ) > tolerance) {
-        return false;
-    }
+    float jump = max(abs(zR - linearZ), abs(zU - linearZ));
+    float confidence = 1.0 - smoothstep(tolerance, tolerance * 2.5, jump);
 
     vec3 dx = wgWorldFromUv(uvR, zR) - worldPos;
     vec3 dy = wgWorldFromUv(uvU, zU) - worldPos;
     if (length(dx) < 1e-6 || length(dy) < 1e-6) {
-        return false;
+        return 0.0;
     }
 
     normal = normalize(cross(dx, dy));
@@ -165,7 +171,7 @@ bool wgWorldNormal(vec2 uv, vec3 worldPos, float linearZ, out vec3 normal) {
     if (dot(normal, CameraPos.xyz - worldPos) < 0.0) {
         normal = -normal;
     }
-    return true;
+    return confidence;
 }
 
 // ── Ripple fields ─────────────────────────────────────────────────
@@ -248,8 +254,32 @@ float wgPuddleMask(vec2 p) {
     if (Weather.y <= 0.001) return 1.0;
     // One octave is enough for a large, soft puddle field; the second octave
     // doubled the noise cost without changing the silhouette of the puddles.
+    // The ramp is wide (0.20 -> 0.80) so a puddle never ends on a hard contour.
     float n = wgValueNoise(p * Weather.z + vec2(3.7, 9.1));
-    return mix(1.0 - Weather.y, 1.0, smoothstep(0.32, 0.72, n));
+    return mix(1.0 - 0.85 * Weather.y, 1.0, smoothstep(0.20, 0.80, n));
+}
+
+// ── Scene taps ────────────────────────────────────────────────────
+// A single nearest sample of the frame colour turns every neighbouring pixel
+// into a different texel, and the half-resolution pass amplifies that into a
+// blocky, speckled reflection. A small cross average costs four extra taps
+// only on actual hits and lets the blur grow with the ray length, which also
+// reads as the roughness of a water film rather than as noise.
+
+vec3 wgSampleScene(vec2 uv, float blurPixels) {
+    vec2 texel = 1.0 / vec2(textureSize(SceneSampler, 0));
+    // Keep both the centre and the four taps inside the frame. Clamp-to-edge
+    // would otherwise repeat the last column of the image outwards, which
+    // reads as a bright band along the border of the reflection layer.
+    vec2 inset = texel * 1.5;
+    uv = clamp(uv, inset, 1.0 - inset);
+    vec2 o = texel * max(blurPixels, 0.5);
+    vec3 c = texture(SceneSampler, uv).rgb * 2.0;
+    c += texture(SceneSampler, uv + vec2(o.x, 0.0)).rgb;
+    c += texture(SceneSampler, uv - vec2(o.x, 0.0)).rgb;
+    c += texture(SceneSampler, uv + vec2(0.0, o.y)).rgb;
+    c += texture(SceneSampler, uv - vec2(0.0, o.y)).rgb;
+    return c * (1.0 / 6.0);
 }
 
 // ── Screen projection ─────────────────────────────────────────────
@@ -289,7 +319,8 @@ void main() {
 
     vec3 worldPos = wgWorldFromUv(vUv, linearZ);
     vec3 normal;
-    if (!wgWorldNormal(vUv, worldPos, linearZ, normal)) {
+    float confidence = wgWorldNormal(vUv, worldPos, linearZ, normal);
+    if (confidence <= 0.001) {
         fragColor = vec4(0.0);
         return;
     }
@@ -297,21 +328,24 @@ void main() {
     // Ground mask: only surfaces facing the sky can hold a water film. The
     // ramp is deliberately wide — a narrow ramp turns the blocky depth normal
     // into hard segmentation along every block edge and tile boundary.
-    float upness = smoothstep(0.30, 0.85, normal.y);
-    if (upness <= 0.01) {
+    float upness = smoothstep(0.15, 0.90, normal.y);
+    if (upness <= 0.005) {
         fragColor = vec4(0.0);
         return;
     }
 
+    // Long, graded fade instead of a short cut-off: the old ramp dropped the
+    // film from full strength to nothing over the last third of the range,
+    // which left a visible ring where the ground switched back to dry.
     float maxDistance = max(Look.z, 4.0);
-    float distanceFade = 1.0 - smoothstep(maxDistance * 0.65, maxDistance, linearZ);
+    float distanceFade = 1.0 - smoothstep(maxDistance * 0.50, maxDistance, linearZ);
     if (distanceFade <= 0.001) {
         fragColor = vec4(0.0);
         return;
     }
 
-    float wet = wetness * upness * distanceFade * wgPuddleMask(worldPos.xz);
-    if (wet <= 0.005) {
+    float wet = wetness * upness * confidence * distanceFade * wgPuddleMask(worldPos.xz);
+    if (wet <= 0.002) {
         fragColor = vec4(0.0);
         return;
     }
@@ -328,6 +362,18 @@ void main() {
             gradient += wgSplashRipples(worldPos.xz, worldPos.y);
         }
         gradient *= Look.y * Misc.y;
+
+        // A ripple is a slope, not a wall. The analytic ring gradient is
+        // singular on the crest, and near a grazing view a single crest could
+        // tilt the mirror far enough to sweep the reflected ray across the
+        // whole sky. The hit then lands on the bright horizon and the ring is
+        // drawn as a long, thin vertical streak instead of a wave. Cap the
+        // total slope so the perturbation always stays a readable ripple.
+        float slope = length(gradient);
+        float maxSlope = 0.35;
+        if (slope > maxSlope) {
+            gradient *= maxSlope / slope;
+        }
     }
 
     // A rain film is a LEVEL water plane. The terrain's blocky depth normal is
@@ -361,6 +407,13 @@ void main() {
     vec3 reflection = vec3(0.0);
     float hitMask = 0.0;
     float travelled = 0.0;
+    // Last on-screen sample of the march. It is the fallback colour when the ray
+    // leaves the frame: whatever the ray last saw (sky, water, shore), instead
+    // of one flat sky colour. The flat colour was the pale plate over the far
+    // water at night, and its cutoff at Max Distance drew the hard horizontal
+    // edge the user reported.
+    vec2 lastUv = vUv;
+    bool sawAny = false;
 
     if (reflectionStrength > 0.006) {
         vec2 ndc = vUv * 2.0 - 1.0;
@@ -386,11 +439,16 @@ void main() {
 
         int steps = int(clamp(Look.w, 8.0, 48.0));
         float stepLength = max(0.10, linearZ * 0.012);
-        // Per-pixel jitter converts the regular step lattice from hard bands
-        // into fine noise, which the half-res upsample smooths away.
-        float jitter = wgHash21(floor(vUv * Params.xy));
-        vec3 rayPos = viewPos + normalView * 0.06 + reflectedView * (0.04 + stepLength * jitter);
-        travelled = stepLength * jitter;
+        // No per-pixel random start offset. The old hash only staggered the
+        // step lattice, but a different offset on every pixel meant adjacent
+        // pixels landed on different reflections, and the half-resolution
+        // resolve could not smooth that back out — it read as speckle and
+        // blocky segmentation on the ground. The march is now deterministic,
+        // and the geometric step growth plus the hit refinement already hide
+        // the lattice.
+        float startOffset = 0.5 * stepLength;
+        vec3 rayPos = viewPos + normalView * 0.06 + reflectedView * (0.04 + startOffset);
+        travelled = startOffset;
         vec3 prevPos = rayPos;
 
         for (int i = 0; i < 48; i++) {
@@ -403,6 +461,8 @@ void main() {
 
             vec2 rayUv;
             if (!wgProjectView(rayPos, rayUv)) break;
+            lastUv = rayUv;
+            sawAny = true;
 
             float rayDepth = texture(DepthSampler, rayUv).r;
             if (rayDepth <= 0.000001) {
@@ -413,40 +473,65 @@ void main() {
             }
 
             float rayZ = wgLinearDepth(rayDepth);
+
+            // The haze/far plane is not a reflector. Accepting a crossing this
+            // close to the far plane let a ray that left the level through the
+            // horizon "hit" the sky sheet and paint it back as a hard bright
+            // vertical streak at the water line.
+            if (rayZ >= farPlane * 0.90) break;
+
             float difference = rayPos.z - rayZ;
-            if (difference > 0.0 && travelled > 0.30) {
-                // Reconstruct the hit point in world space. A reflected ray
-                // travels upward, so any surface at or below the water plane
-                // is the ground itself — reject it instead of stacking a
-                // second copy of the floor on top of the reflection.
-                vec3 hitWorld = wgViewToWorld(vec3(
-                        (rayUv.x * 2.0 - 1.0) * rayZ * aspect * tanHalf,
-                        (rayUv.y * 2.0 - 1.0) * rayZ * tanHalf,
-                        rayZ));
-                float thickness = max(0.25, stepLength * 2.0 + rayZ * 0.02);
-                if (difference < thickness && hitWorld.y > worldPos.y + 0.12) {
-                    // Binary refine the crossing so neighbouring pixels agree
-                    // on the hit pixel instead of snapping to different steps.
-                    vec3 lo = prevPos;
-                    vec3 hi = rayPos;
-                    for (int k = 0; k < 4; k++) {
-                        vec3 mid = (lo + hi) * 0.5;
-                        vec2 midUv;
-                        if (!wgProjectView(mid, midUv)) break;
-                        float midDepth = texture(DepthSampler, midUv).r;
-                        if (midDepth > 0.000001 && mid.z - wgLinearDepth(midDepth) > 0.0) {
-                            hi = mid;
-                        } else {
-                            lo = mid;
+            if (difference > 0.0) {
+                if (travelled > 0.30) {
+                    // Reconstruct the hit point in world space. A reflected
+                    // ray travels upward, so any surface at or below the water
+                    // plane is the ground itself — reject it instead of
+                    // stacking a second copy of the floor on the reflection.
+                    vec3 hitWorld = wgViewToWorld(vec3(
+                            (rayUv.x * 2.0 - 1.0) * rayZ * aspect * tanHalf,
+                            (rayUv.y * 2.0 - 1.0) * rayZ * tanHalf,
+                            rayZ));
+                    float thickness = max(0.25, stepLength * 2.0 + rayZ * 0.02);
+                    if (difference < thickness && hitWorld.y > worldPos.y + 0.12) {
+                        // Binary refine the crossing so neighbouring pixels
+                        // agree on the hit pixel instead of snapping to
+                        // different steps.
+                        vec3 lo = prevPos;
+                        vec3 hi = rayPos;
+                        for (int k = 0; k < 4; k++) {
+                            vec3 mid = (lo + hi) * 0.5;
+                            vec2 midUv;
+                            if (!wgProjectView(mid, midUv)) break;
+                            float midDepth = texture(DepthSampler, midUv).r;
+                            if (midDepth > 0.000001 && mid.z - wgLinearDepth(midDepth) > 0.0) {
+                                hi = mid;
+                            } else {
+                                lo = mid;
+                            }
                         }
+                        // The refined point must still project on screen. When
+                        // it does not, keep the step that was already known to
+                        // be inside the frame instead of sampling a fallback
+                        // texel (0,0), which is bright sky and reads as a
+                        // vertical smear.
+                        vec2 hitUv = rayUv;
+                        vec2 refinedUv;
+                        if (wgProjectView(hi, refinedUv)) {
+                            hitUv = refinedUv;
+                        }
+                        hitMask = 1.0;
+                        travelled = length(hi - viewPos);
+                        // Longer rays get a wider tap footprint: far
+                        // reflections are already low-frequency, and softening
+                        // them keeps the half-resolution layer from breaking
+                        // into pixels.
+                        reflection = wgSampleScene(hitUv, clamp(travelled * 0.05, 0.5, 3.0));
                     }
-                    vec2 hitUv;
-                    wgProjectView(hi, hitUv);
-                    hitMask = 1.0;
-                    reflection = texture(SceneSampler, hitUv).rgb;
-                    travelled = length(hi - viewPos);
-                    break;
+                    // Otherwise the ray is behind a surface it cannot reflect:
+                    // marching further would only sample geometry hidden
+                    // behind that surface.
                 }
+                break;
             }
 
             prevPos = rayPos;
@@ -472,19 +557,27 @@ void main() {
     } else {
         // A flat sky/fog colour is world-independent: unlike a screen-space
         // mirror it cannot slide across the ground when the camera jumps.
-        reflectionColor = Sky.rgb * tint;
-        amount = clamp(reflectionStrength * edgeFade * Sky.w * 0.70, 0.0, 0.60);
+        // Its weight is deliberately modest — at a grazing angle almost every
+        // ray misses, and a strong fallback painted the whole far half of the
+        // pond one flat pale blue, hiding the shore line and the fog gradient.
+        // Sample the last thing the ray actually saw instead: a ray that never
+        // left the water can only reflect water, and at night that keeps the
+        // film from turning the far half of the pond into a bright plate with a
+        // hard edge at Max Distance.
+        vec3 missColor = sawAny ? wgSampleScene(lastUv, 1.0) : Sky.rgb;
+        reflectionColor = missColor * tint;
+        amount = clamp(reflectionStrength * edgeFade * Sky.w * 0.55, 0.0, 0.50);
     }
 
     // A faint grazing-angle sheen keeps the wet film visible even when the
     // reflected ray leaves the screen.
-    vec3 sheen = Sky.rgb * tint * (fresnel * wet * Sky.w * 0.10 * edgeFade);
+    vec3 sheen = Sky.rgb * tint * (fresnel * wet * Sky.w * 0.06 * edgeFade);
 
     // Ripple crests catch the sky light. Without this the rings are invisible
     // on open ground, where most reflected rays leave the screen and fall back
     // to the flat fog colour instead of sampling the scene.
     float rippleSheen = smoothstep(0.02, 0.20, length(gradient));
-    sheen += Sky.rgb * tint * (rippleSheen * wet * 0.30 * edgeFade);
+    sheen += Sky.rgb * tint * (rippleSheen * wet * 0.20 * edgeFade);
 
     float darkening = clamp(Weather.w * clamp(wet, 0.0, 1.0) * (1.0 - amount), 0.0, 1.0);
     fragColor = vec4(reflectionColor * amount + sheen, clamp(amount + darkening, 0.0, 1.0));

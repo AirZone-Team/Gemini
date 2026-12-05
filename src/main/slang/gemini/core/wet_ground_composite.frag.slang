@@ -23,5 +23,18 @@ out vec4 fragColor;
 [shader("fragment")]
 
 void main() {
-    fragColor = texture(ReflectionSampler, vUv);
+    // Plain bilinear upsampling of the half-resolution layer leaves the layer
+    // visibly blocky, because the four texels it interpolates are: one step
+    // of the ray march, one puddle edge, one silhouette. A tent over 2x2
+    // low-resolution texels costs five taps and removes that grid without
+    // meaningfully softening the reflection.
+    vec2 texel = 1.0 / vec2(textureSize(ReflectionSampler, 0));
+    vec2 halfTexel = texel * 0.5;
+
+    vec4 c = texture(ReflectionSampler, vUv) * 4.0;
+    c += texture(ReflectionSampler, vUv + vec2( halfTexel.x,  halfTexel.y));
+    c += texture(ReflectionSampler, vUv + vec2(-halfTexel.x,  halfTexel.y));
+    c += texture(ReflectionSampler, vUv + vec2( halfTexel.x, -halfTexel.y));
+    c += texture(ReflectionSampler, vUv + vec2(-halfTexel.x, -halfTexel.y));
+    fragColor = c * 0.125;
 }
